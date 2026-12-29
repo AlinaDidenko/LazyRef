@@ -2,6 +2,8 @@
 
 **Windows x64 · 0.17.1 · English and Ukrainian**
 
+**[Download the Windows x64 installer (.exe)](https://github.com/AlinaDidenko/LazyRef/releases/download/v0.17.1/LazyRefHybrid-0.17.1-Windows-x64-Setup.exe)** · [Release notes](https://github.com/AlinaDidenko/LazyRef/releases/tag/v0.17.1) · [SHA-256](https://github.com/AlinaDidenko/LazyRef/releases/download/v0.17.1/SHA256SUMS.txt)
+
 [Українська інструкція](START_HERE.md) · [Optional sources and keys](API_KEYS.md#english) · [Troubleshooting](#troubleshooting)
 
 LazyRef helps artists find photo references by description, by an image or by a generated pose guide. Compare poses, keep useful partial matches and return to previous selections in Galleries. The app saves photos alongside their source links.
@@ -10,7 +12,15 @@ LazyRef helps artists find photo references by description, by an image or by a 
 
 ## Start on Windows
 
-### If you downloaded the source from GitHub
+### Install with the Windows setup file
+
+1. Run **LazyRefHybrid-0.17.1-Windows-x64-Setup.exe** on Windows 10 version 22H2 or Windows 11 (x64). The installer includes Python, the application libraries and the local pose models.
+2. Install [Codex CLI](https://developers.openai.com/codex/cli/) if needed. Open a new PowerShell window, run `codex --version`, then `codex login` and sign in with your own ChatGPT account.
+3. Open **LazyRef Hybrid** from the Start menu, choose **English** and click **Got it**. [Try your first search](#find-your-first-references).
+
+**Coming from LazyRef 0.13.1?** This version installs alongside it. Your previous galleries and settings stay in their original location. They aren't imported automatically.
+
+### Run from the source ZIP instead
 
 1. **Extract the whole ZIP** into a writable folder, for example `Documents\LazyRefHybrid`. Open the folder containing `setup.bat`, `run.bat` and `lazyref`. Keep the files together.
 2. Install [64-bit Python for Windows](https://www.python.org/downloads/windows/). Python 3.13 or 3.14 is recommended. Make sure `python` or the `py` launcher is available in a new PowerShell window.
@@ -27,10 +37,6 @@ LazyRef helps artists find photo references by description, by an image or by a 
 5. Double-click **run.bat**. On the first screen, select **English** at the top and click **Got it**. **Start LazyRef.vbs** is an optional shortcut for systems with Windows Script Host.
 
 To run the same steps from PowerShell, open the extracted folder in File Explorer, type `powershell` in the address bar and press Enter. After installing Python and Codex CLI, run `.\setup.bat` once and `.\run.bat` whenever you want to open LazyRef.
-
-### If you already have the Windows installer build
-
-The installed edition includes Python. Sign in to Codex CLI as described above, then open **LazyRef Hybrid** from the Start menu. The source ZIP and the Windows installer are separate downloads.
 
 You can always change the language in **Settings → General → Interface language → Save**. In Ukrainian, select **Налаштування → Основне → Мова інтерфейсу → English → Зберегти**. Open the guide again with **Settings → Open quick start guide**.
 
