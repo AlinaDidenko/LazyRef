@@ -3,6 +3,8 @@
 from contextlib import contextmanager
 import tempfile
 
+from .i18n import translate
+
 
 def cleanup_result(result, *actions):
     """Attempt each labeled cleanup once, retaining errors and existing data."""
@@ -13,7 +15,7 @@ def cleanup_result(result, *actions):
             action()
         except Exception as exc:
             detail = str(exc) or type(exc).__name__
-            message = f"Не вдалося {label}: {detail}"
+            message = translate("Не вдалося {label}: {detail}", label=translate(label), detail=translate(detail))
             notes = [str(note) for note in getattr(exc, "__notes__", ())]
             result.error = "\n".join(filter(None, (result.error, message, *notes)))
 

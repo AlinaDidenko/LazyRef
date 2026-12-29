@@ -12,12 +12,17 @@ import time
 from threading import Event
 from urllib.parse import urlencode, quote, urljoin, urlsplit, unquote
 from urllib.error import HTTPError
+from uuid import uuid4
 from urllib.request import (Request, HTTPRedirectHandler, HTTPCookieProcessor, build_opener,
                             HTTPHandler, HTTPSHandler, ProxyHandler)
 
+from . import __version__
 from .models import check_cancel
 from .access import AccessPolicy, SourceBlocked, hostname
 from .urls import remote_url
+
+
+USER_AGENT = f"LazyRef/{__version__} (Hybrid, Windows photo reference search)"
 
 
 def public_url(url: str) -> str:
@@ -107,6 +112,7 @@ class Network:
         self._download_process = None
         self._budget = ContextVar("lazyref_download_budget", default=None)
         self._request_serial = 0
+        self._next_artic_image = 0.0
         self.access = AccessPolicy()
         self.access_links: list[dict[str, str]] = []
         self.source_cache: dict = {}
@@ -155,7 +161,29 @@ class Network:
         return json.loads(self._get(url, headers=request_headers,
                                     data=json.dumps(payload).encode("utf-8")))
 
+    def post_form(self, url: str, fields):
+        headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
+        return json.loads(self._get(url, headers=headers, data=urlencode(fields).encode("ascii"),
+                                    max_bytes=64_000))
+
+    def post_jpeg(self, url: str, image: bytes, *, params=None, headers=None):
+        """One metadata-free reference image, never the original filename."""
+        boundary = uuid4().hex
+        data = (f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="reference.jpg"\r\n'
+                'Content-Type: image/jpeg\r\n\r\n').encode("ascii") + image + f"\r\n--{boundary}--\r\n".encode("ascii")
+        request_headers = {**(headers or {}), "Content-Type": f"multipart/form-data; boundary={boundary}"}
+        return json.loads(self._get(url, params=params, headers=request_headers, data=data))
+
     def get(self, url: str, *, params=None, headers=None, max_bytes=3_000_000) -> bytes:
+        if isinstance(url, str) and url.startswith("https://www.artic.edu/iiif/2/"):
+            # The Art Institute asks for a project header and serial, spaced IIIF requests.
+            self.access.check(url)
+            delay = self._next_artic_image - time.monotonic()
+            if delay > 0:
+                self.cancel.wait(delay)
+            check_cancel(self.cancel)
+            self._next_artic_image = time.monotonic() + 1
+            headers = {**(headers or {}), "AIC-User-Agent": USER_AGENT}
         try:
             return self._get(url, params=params, headers=headers, max_bytes=max_bytes)
         except SourceBlocked as exc:
@@ -189,7 +217,7 @@ class Network:
         allowed_request = {"accept", "accept-language", "origin", "referer", "range",
                            "access-control-request-method", "access-control-request-headers", "user-agent"}
         request_headers = {k.lower(): v for k, v in (headers or {}).items() if k.lower() in allowed_request}
-        request_headers.setdefault("user-agent", "LazyRef/0.7 (personal artist reference research)")
+        request_headers.setdefault("user-agent", USER_AGENT)
         request_headers["accept-encoding"] = "identity"
         try:
             response = self.client.open(Request(url, headers=request_headers, method=method), timeout=remaining)
@@ -293,7 +321,7 @@ class Network:
             report()
             self.access.check(url)
             url = remote_url(url)
-            request_headers = {"User-Agent": "LazyRef/0.2 (personal artist reference research)"}
+            request_headers = {"User-Agent": USER_AGENT}
             request_headers.update(headers or {})
             try:
                 response = self.client.open(Request(url, headers=request_headers, data=data), timeout=20)
@@ -304,7 +332,8 @@ class Network:
                     exc.close()
                     raise
                 if exc.code in {301, 302, 303, 307, 308}:
-                    if data is not None:
+                    # A token must never follow a redirect, even on the same host.
+                    if data is not None or any(key.lower() in {"authorization", "x-api-key"} for key in request_headers):
                         exc.close()
                         self.access.block(url, "перенаправлення API: потрібна перевірка доступу")
                     url = urljoin(url, exc.headers.get("location", ""))

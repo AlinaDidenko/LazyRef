@@ -129,7 +129,7 @@ def test_main_window_has_library_and_current_image_actions(qt_app, tmp_path, mon
     from lazyref.generation import GenerationResult
     monkeypatch.setattr(ui, "SETTINGS", tmp_path / "settings.json")
     window = ui.MainWindow()
-    window.output.setText(str(tmp_path / "results"))
+    window.settings["output_dir"] = str(tmp_path / "results")
     guide = picture(tmp_path / "guide.png")
     window.show_generated(GenerationResult(tmp_path, [guide], 1))
     card = window.gallery.findChild(ui.GeneratedCard)

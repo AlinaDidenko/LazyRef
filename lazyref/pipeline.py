@@ -8,7 +8,9 @@ from uuid import uuid4
 from .capture import BrowserCapture
 from .access import SourceBlocked
 from .codex import CodexClient
-from .exporter import IncompleteExport, export_results
+from .photo_history import PhotoHistory
+from .exporter import selection_summary
+from .exporter import IncompleteExport, LiveResults, export_results
 from .i18n import translate
 from .images import DuplicateIndex, download, prepare
 from .models import Cancelled, SearchRequest, SearchResult, check_cancel
@@ -16,7 +18,7 @@ from .network import Network
 from .search_agent import discover
 from .authenticity import GeneratedImage
 from .usage import UsageLedger, related_generation_usage
-from .priorities import PROFILES
+from .priorities import profile_details
 from .review_session import ReviewSession
 from .retry_analysis import ReviewLock
 from .custom_priorities import make_plan
@@ -26,19 +28,23 @@ from .result_cleanup import cleanup_result, temporary_directory
 
 
 class SearchPipeline:
-    def __init__(self, client=None, finder=None, loader=download, *, wait_changed=None, plan_editor=None):
+    def __init__(self, client=None, finder=None, loader=download, *, wait_changed=None, plan_editor=None,
+                 on_preview=None, on_activity=None):
         # Підміна залежностей дає змогу тестувати збої без платних/хмарних викликів.
         self.client = client
         self.finder = finder
         self.loader = loader
         self.wait_changed = wait_changed
         self.plan_editor = plan_editor
+        self.on_preview = on_preview
+        self.on_activity = on_activity
 
     def run(self, request: SearchRequest, cancel: Event, status=lambda text: None, progress=lambda value: None) -> SearchResult:
         if request.search_strategy == "wide" and request.provider == "agent" and self.finder is None:
             from .wide_search import WideSearchPipeline
-            return WideSearchPipeline(self.client, self.loader, wait_changed=self.wait_changed, plan_editor=self.plan_editor).run(
-                request, cancel, status, progress)
+            return WideSearchPipeline(self.client, self.loader, wait_changed=self.wait_changed,
+                plan_editor=self.plan_editor, on_preview=self.on_preview, on_activity=self.on_activity).run(
+                    request, cancel, status, progress)
         request.validate()
         request.output_dir.mkdir(parents=True, exist_ok=True)
         # Перевіряємо право запису перед витрачанням хмарного ліміту.
@@ -50,6 +56,7 @@ class SearchPipeline:
             related_generation_usage(request.reference_image))
         result.usage_path = ledger.path
         accepted, plan, evaluations, rounds = [], {}, [], []
+        live = LiveResults(request, self.on_preview)
         precheck_rejections = []
         pool, attempted, seen_urls = {}, set(), set()
         stop_reason = ""
@@ -57,6 +64,7 @@ class SearchPipeline:
         network.verify_sources = request.verify_sources
         network.high_quality_only = request.high_quality_only
         selection = ResultSelection(request.enhanced_dedup)
+        photo_history = PhotoHistory(request, selection)
         low_resolution_ids = set()
         capture = BrowserCapture(cancel, network.access)
         attempts, screenshot_attempts = 0, 0
@@ -67,6 +75,7 @@ class SearchPipeline:
             with temporary_directory(result, prefix="lazyref-images-") as temporary:
                 directory = Path(temporary)
                 try:
+                    photo_history.start(cancel)
                     status(translate("Codex уточнює опис і готує пошукові запити…"))
                     client = self.client or CodexClient(request.codex_path, request.model,
                         reasoning_effort=request.reasoning_effort)
@@ -77,7 +86,7 @@ class SearchPipeline:
                     plan = make_plan(client, request, cancel, self.plan_editor)
                     if not request.verify_sources:
                         profile_args["verify_sources"] = False
-                    plan = {**plan, "search_profile": dict(PROFILES[request.search_profile])}
+                    plan = {**plan, "search_profile": profile_details(request.search_profile)}
                     session = ReviewSession.create(request, plan, ledger.related_generation)
                     session_lock = ReviewLock(session.path.parent / "review.lock")
                     session_lock.__enter__()
@@ -124,6 +133,11 @@ class SearchPipeline:
                                 "round": len(rounds)})
                             result.examined += 1
                             if asset.assessment.eligible_for(request):
+                                if photo_history.seen_crop(asset):
+                                    result.previously_shown += 1
+                                    result.duplicates += 1
+                                    selection.removed_ids.add(asset.candidate.id)
+                                    continue
                                 previous = len(selection.removed_ids)
                                 selection.add(asset, accepted)
                                 result.duplicates += len(selection.removed_ids) - previous
@@ -137,6 +151,8 @@ class SearchPipeline:
                         batch.clear()
                         if session.persistence_error:
                             raise OSError(session.persistence_error)
+                        if not cancel.is_set():
+                            live.update(accepted)
                     def load_candidate(candidate):
                         nonlocal attempts, screenshot_attempts
                         check_cancel(cancel)
@@ -199,7 +215,13 @@ class SearchPipeline:
                         except LowResolution as exc:
                             reject_resolution(candidate, exc)
                             return
-                        if not unique.add(asset.path):
+                        description = unique.describe(asset.path)
+                        if photo_history.seen(description):
+                            result.previously_shown += 1
+                            result.duplicates += 1
+                            return
+                        photo_history.signatures[candidate.id] = description
+                        if not unique.add_description(description)[1]:
                             result.duplicates += 1
                             return
                         asset = session.add(asset, len(rounds))
@@ -305,6 +327,8 @@ class SearchPipeline:
                             "source_kind": c.source_kind, "source_notes": c.source_notes,
                             "source_checked": c.source_checked,
                             "attempted": c.id in attempted} for c in pool.values()]}
+                    if request.tracks_photos:
+                        stats["metrics"] = {"previously_shown": result.previously_shown}
                     if session:
                         stats["review_session"] = session.descriptor()
                         result.pending_review = session.pending_count
@@ -314,7 +338,8 @@ class SearchPipeline:
                     try:
                         if session:
                             session.finish(stats, result.usage)
-                        result.folder, result.assets = export_results(request, accepted, plan, stats)
+                        result.folder, result.assets = export_results(request, accepted, plan, stats,
+                            **({"history": photo_history} if request.tracks_photos else {}))
                         result.usage_path = result.folder / "usage.json"
                         if session:
                             session.finish(stats, result.usage, result.folder)
@@ -323,6 +348,7 @@ class SearchPipeline:
                         if isinstance(exc, IncompleteExport):
                             result.folder, result.assets = exc.folder, exc.assets
                             result.usage_path = result.folder / "usage.json"
+                    selection_summary(request, result, stats)
                     if session:
                         result.export_pending = session.export_pending
                         result.retry_path = session.path if result.pending_review or result.export_pending else None

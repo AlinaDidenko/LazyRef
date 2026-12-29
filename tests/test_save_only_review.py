@@ -278,6 +278,8 @@ def test_ui_save_intent_survives_session_becoming_incomplete(save_only_qt_app, t
         window.reasoning.set_value("high")
         if entry == "session_list":
             dialog = PendingReviewsDialog(session.request().output_dir, window)
+            assert dialog.worker.wait(3000)
+            save_only_qt_app.processEvents()
             assert dialog.items.count() == 1
             dialog.items.setCurrentRow(0)
             # The displayed ready-to-save state remains the user's intent even

@@ -51,7 +51,7 @@ def expire_entries(db, image_cutoff, source_cutoff):
         db.execute("BEGIN IMMEDIATE")
         rows = db.execute("""
             SELECT value, updated <= ? FROM entries
-            WHERE kind NOT IN ('source', 'task', 'assessment', 'screen')
+            WHERE kind NOT IN ('source', 'task', 'assessment', 'screen', 'pexafy')
         """, (image_cutoff,))
         for value, stale in rows:
             try:
@@ -66,7 +66,7 @@ def expire_entries(db, image_cutoff, source_cutoff):
                         bucket.add(checksum)
         db.execute("""
             DELETE FROM entries
-            WHERE updated <= CASE WHEN kind = 'source' THEN ? ELSE ? END
+            WHERE updated <= CASE WHEN kind IN ('source', 'pexafy') THEN ? ELSE ? END
         """, (source_cutoff, image_cutoff))
     return live, expired
 

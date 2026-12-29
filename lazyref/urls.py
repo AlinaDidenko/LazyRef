@@ -23,3 +23,19 @@ def remote_url(value):
     if address is not None and not address.is_global:
         raise ValueError("Приватна адреса.")
     return urlunsplit((parts.scheme, parts.netloc, parts.path, parts.query, ""))
+
+
+def manual_link_details(link):
+    """Old review records can have a URL without any display metadata."""
+    url = link["url"]
+
+    def text(key):
+        value = link.get(key)
+        return value if isinstance(value, str) and value.strip() else ""
+
+    try:
+        site = (urlsplit(url).hostname or "").removeprefix("www.")
+    except ValueError:
+        site = ""
+    source = text("source") or site
+    return text("title") or source or url, source, text("reason") or "Фото недоступне."

@@ -168,7 +168,7 @@ def test_gallery_choice_prepares_then_searches_selected_file_without_generation(
     monkeypatch.setattr(ui, "SETTINGS", tmp_path / "settings.json")
     monkeypatch.setattr(ui, "ROOT", tmp_path)
     window = ui.MainWindow()
-    window.output.setText(str(tmp_path / "results"))
+    window.settings["output_dir"] = str(tmp_path / "results")
     image = guide_file(tmp_path)
     item = image_record(image, tmp_path, kind, description="Черевики в такому ракурсі", archived=True)
     calls = []

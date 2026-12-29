@@ -145,6 +145,29 @@ def test_native_delete_failure_preserves_recovery_journal_and_directory(tmp_path
     assert directory.is_dir() and journal.is_file()
 
 
+@pytest.mark.parametrize("permanent", [False, True])
+def test_cancelled_edge_profile_sharing_violation_has_bounded_retry(tmp_path, windows, monkeypatch, permanent):
+    profile, directory, journal = saved_journal(tmp_path)
+    elapsed = [0.0]
+    windows.delete_result = -2147024864  # HRESULT 0x80070020
+
+    def wait(delay):
+        elapsed[0] += delay
+        if not permanent:
+            windows.delete_result = 0
+
+    monkeypatch.setattr(module.time, "monotonic", lambda: elapsed[0])
+    monkeypatch.setattr(module.time, "sleep", wait)
+    if permanent:
+        with pytest.raises(OSError):
+            cleanup_sandboxes(tmp_path)
+        assert 1 <= elapsed[0] < 1.06 and journal.exists() and directory.exists()
+    else:
+        cleanup_sandboxes(tmp_path)
+        assert elapsed[0] == .05 and not journal.exists() and not directory.exists()
+    assert len(windows.deleted) >= 2 and set(windows.deleted) == {profile}
+
+
 def test_directory_delete_failure_preserves_journal_for_retry(tmp_path, windows, monkeypatch):
     _, directory, journal = saved_journal(tmp_path)
 
@@ -374,3 +397,49 @@ def test_boxed_runtime_does_not_inherit_proxy_node_hooks_or_crash_targets(tmp_pa
     result = module._sandbox_environment(tmp_path)
     assert result == {"Path": "ordinary-path", "SystemRoot": "ordinary-root", "TEMP": str(tmp_path), "TMP": str(tmp_path)}
     assert ambient["TEMP"] == "outside" and "node_options" in ambient
+
+@pytest.mark.parametrize("release", [1.6, None])
+def test_parent_waits_for_a_slow_profile_without_stacking_cache_waits(tmp_path, windows, monkeypatch, release):
+    profile, directory, journal = saved_journal(tmp_path)
+    now = [0.0]
+    calls = []
+
+    def remove(name):
+        calls.append(name)
+        return 0 if release is not None and now[0] >= release else -2147024864
+
+    monkeypatch.setattr(windows.api.profiles, "DeleteAppContainerProfile", remove)
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(module.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    if release is None:
+        with pytest.raises(OSError):
+            cleanup_sandboxes(tmp_path, cleanup_by=2.4)
+        assert now[0] == 2.4 and journal.exists() and directory.exists()
+    else:
+        cleanup_sandboxes(tmp_path, cleanup_by=2.4)
+        assert release <= now[0] < release + .21
+        assert not journal.exists() and not directory.exists()
+    assert set(calls) == {profile} and 2 <= len(calls) <= 16
+
+
+def test_directory_retries_use_only_the_time_left_after_profile_cleanup(tmp_path, windows, monkeypatch):
+    _, directory, journal = saved_journal(tmp_path)
+    now = [0.0]
+
+    def remove_profile(name):
+        now[0] = 2.25
+        return 0
+
+    def busy(path):
+        assert path == directory
+        error = PermissionError("Temporary directory is locked")
+        error.winerror = 32
+        raise error
+
+    monkeypatch.setattr(windows.api.profiles, "DeleteAppContainerProfile", remove_profile)
+    monkeypatch.setattr(module.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(module.time, "sleep", lambda delay: now.__setitem__(0, now[0] + delay))
+    monkeypatch.setattr(module.shutil, "rmtree", busy)
+    with pytest.raises(PermissionError):
+        cleanup_sandboxes(tmp_path, cleanup_by=2.4)
+    assert now[0] == 2.4 and directory.exists() and journal.exists()

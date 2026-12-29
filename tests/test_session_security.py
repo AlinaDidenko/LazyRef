@@ -245,7 +245,7 @@ def test_manual_access_links_use_same_safe_scheme_policy(session_qt_app, monkeyp
     dialog = AccessLinksDialog([{"title": "Study", "reason": "Unavailable", "url": url}], None)
     try:
         for button in dialog.findChildren(QPushButton):
-            if button.text() == "Відкрити на DeviantArt":
+            if button.text() in {"Відкрити на DeviantArt", "Відкрити сторінку джерела"}:
                 button.click()
         assert opened == expected
     finally:

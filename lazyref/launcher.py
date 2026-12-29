@@ -12,12 +12,11 @@ import sys
 import threading
 import traceback
 
-from .paths import BUNDLED_INTERPRETER, PROGRAM_DIR, data_directory
+from .paths import PROGRAM_DIR, data_directory, interpreter_path
 
 
 ROOT = PROGRAM_DIR
-BUNDLED_PYTHON = ROOT / BUNDLED_INTERPRETER
-APP_PYTHON = BUNDLED_PYTHON if BUNDLED_PYTHON.is_file() else ROOT / ".venv" / "Scripts" / "python.exe"
+APP_PYTHON = ROOT / interpreter_path(ROOT)
 LOG_LIMIT = 2 * 1024 * 1024
 
 
@@ -55,9 +54,9 @@ def _show_error(message):
 
 def _report_start_failure(error):
     path = _record_exception(type(error), error, error.__traceback__)
-    message = "Не вдалося запустити LazyRef.\n" + str(error)
+    message = "LazyRef could not start.\nНе вдалося запустити LazyRef.\n" + str(error)
     if path:
-        message += "\n\nПодробиці збережено:\n" + str(path)
+        message += "\n\nStartup log / Журнал запуску\n" + str(path)
     _show_error(message)
     return 1
 
@@ -86,7 +85,8 @@ def _has_console():
 def main(*, launch_only=False):
     if os.name == "nt":
         if not APP_PYTHON.is_file():
-            _show_error("Спочатку запусти setup.bat у папці LazyRef, щоб установити середовище програми.")
+            _show_error("Run setup.bat in the LazyRef folder first.\n"
+                        "Спочатку запусти setup.bat у папці LazyRef, щоб установити середовище програми.")
             return 1
         # .py associations use console Python. Hand off once, then let that
         # launcher exit. Do not call ShowWindow/FreeConsole on a shared terminal.
@@ -94,7 +94,8 @@ def main(*, launch_only=False):
             try:
                 entry = ROOT / "app.pyw"
                 if not entry.is_file():
-                    raise FileNotFoundError("Відсутній app.pyw. Віднови файли LazyRef.")
+                    raise FileNotFoundError("Missing app.pyw. Restore the LazyRef files.\n"
+                                            "Відсутній app.pyw. Віднови файли LazyRef.")
                 subprocess.Popen([str(APP_PYTHON), "-B", "-X", "utf8", str(entry)],
                     cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     creationflags=subprocess.CREATE_NO_WINDOW, close_fds=True)

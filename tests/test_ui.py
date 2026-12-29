@@ -17,14 +17,14 @@ def test_optional_photo_filters_persist_and_apply_to_repeated_search(qt_app, tmp
     monkeypatch.setattr(ui, "SETTINGS", tmp_path / "settings.json")
     window = MainWindow()
     window.description.setPlainText("Чоловік сидить зі спини")
-    window.output.setText(str(tmp_path))
+    window.settings["output_dir"] = str(tmp_path)
     original = window.current_search_request()
     dialog = SettingsDialog(window.settings, window)
-    assert dialog.enhanced_dedup.text().endswith("OFF") and dialog.high_quality_only.text().endswith("OFF")
+    assert not dialog.enhanced_dedup.isChecked() and not dialog.high_quality_only.isChecked()
     assert not original.enhanced_dedup and not original.high_quality_only
     dialog.enhanced_dedup.click()
     dialog.high_quality_only.click()
-    assert dialog.enhanced_dedup.text().endswith("ON") and dialog.high_quality_only.text().endswith("ON")
+    assert dialog.enhanced_dedup.isChecked() and dialog.high_quality_only.isChecked()
     window.apply_settings(dialog.values())
     current = window.current_search_request()
     assert current.enhanced_dedup and current.high_quality_only
@@ -44,26 +44,25 @@ def test_optional_photo_filters_persist_and_apply_to_repeated_search(qt_app, tmp
     shiboken6.delete(window)
 
 
-def test_wide_and_legacy_switch_apply_to_text_and_same_generated_guide(qt_app, tmp_path, monkeypatch):
+def test_wide_default_for_text_and_generated_guides_keeps_legacy_request_readable(qt_app, tmp_path, monkeypatch):
     from lazyref.models import SearchRequest
     from lazyref.generation import GenerationResult
     from test_core import picture
     monkeypatch.setattr("lazyref.ui.SETTINGS", tmp_path / "settings.json")
     window = MainWindow()
-    window.output.setText(str(tmp_path))
+    window.settings["output_dir"] = str(tmp_path)
     window.description.setPlainText("Чоловік сидить зі спини")
     calls = []
     window.launch_search = calls.append
     dialog = SettingsDialog(window.settings, window)
-    assert dialog.values()["search_strategy"] == "wide"
+    assert not hasattr(dialog, "strategy") and "candidate_limit" not in dialog.values()
     assert dialog.values()["discovery_limit"] == 200 and dialog.values()["detail_limit"] == 40
     window.start_search()
     assert calls[-1].search_strategy == "wide"
-    dialog.strategy.setCurrentIndex(dialog.strategy.findData("legacy"))
-    assert not dialog.discovery_limit.isEnabled() and not dialog.reuse_cache.isEnabled()
-    window.settings.update(dialog.values())
+    assert dialog.discovery_limit.isEnabled() and dialog.reuse_cache.isEnabled()
+    window.apply_settings(dialog.values())
     window.start_search()
-    assert calls[-1].search_strategy == "legacy" and calls[-1].candidate_limit == 72
+    assert calls[-1].search_strategy == "wide" and calls[-1].candidate_limit == 72
     guide = tmp_path / "guide.png"
     picture().save(guide)
     window.generation_search_request = SearchRequest("Чоловік сидить зі спини", 2, tmp_path)
@@ -72,9 +71,9 @@ def test_wide_and_legacy_switch_apply_to_text_and_same_generated_guide(qt_app, t
     window.select_generated(guide)
     assert calls[-1].search_strategy == "wide" and not calls[-1].reuse_cache
     assert calls[-1].reference_image == guide
-    window.settings["search_strategy"] = "legacy"
+    assert window.generation_search_request.search_strategy == "legacy"
     window.select_generated(guide)
-    assert calls[-1].search_strategy == "legacy" and calls[-1].reference_image == guide
+    assert calls[-1].search_strategy == "wide" and calls[-1].reference_image == guide
     window.close()
     shiboken6.delete(dialog)
     shiboken6.delete(window)
@@ -91,7 +90,7 @@ def test_open_folder_works_before_first_run_and_tracks_displayed_results(qt_app,
     monkeypatch.setattr(ui.QDesktopServices, "openUrl", lambda url: opened.append(Path(url.toLocalFile())) or True)
     window = MainWindow()
     output = tmp_path / "Фото з пробілами"
-    window.output.setText(str(output))
+    window.settings["output_dir"] = str(output)
     window.folder_button.click()
     assert output.is_dir() and opened == [output]  # Клік працює без нового пошуку.
     window.provider.setCurrentIndex(window.provider.findData("agent_reference"))
@@ -133,7 +132,7 @@ def test_open_folder_reports_errors_instead_of_silent_noop(qt_app, tmp_path, mon
     path = tmp_path / "output"
     if failure == "path_is_file":
         path.write_text("existing file", encoding="utf-8")
-    window.output.setText(str(path))
+    window.settings["output_dir"] = str(path)
     window.folder_button.click()
     assert len(errors) == 1
     if failure == "path_is_file":
@@ -161,7 +160,7 @@ def test_verification_toggle_persists_and_old_libraries_are_absent(qt_app, tmp_p
     assert w.verify_sources.isChecked()
     w.verify_sources.click()
     assert "OFF" in w.verify_sources.text()
-    w.output.setText(str(tmp_path))
+    w.settings["output_dir"] = str(tmp_path)
     w.description.setPlainText("Чоловік у присіді, ракурс три чверті")
     calls = []
     w.launch_search = calls.append
@@ -243,7 +242,7 @@ def test_language_changes_on_save_and_keeps_the_current_search(qt_app, tmp_path,
         assert window.search.text() == "Find references  →"
         assert window.description.toPlainText() == "Людина сидить навпочіпки"
         assert window.count.value() == 4 and window.search_profile.currentData() == "pose"
-        assert "Pose and anatomy" in window.subtitle.text()
+        assert "Pose and angle" in window.subtitle.text()
         assert card is window.gallery.findChild(ui.ImageCard)
         assert "Open photo" in {button.text() for button in card.findChildren(QPushButton)}
         assert asset.assessment.reason in {label.text() for label in card.findChildren(QLabel)}
@@ -328,7 +327,7 @@ def test_priorities_persist_and_same_generated_guide_can_use_both(qt_app, tmp_pa
     assert window.search_profile.currentData() == "strict"
     guide = tmp_path / "guide.png"
     picture().save(guide)
-    window.output.setText(str(tmp_path))
+    window.settings["output_dir"] = str(tmp_path)
     window.description.setPlainText("Чоловік сидить за стійкою зі спини")
     window.generation_search_request = SearchRequest(window.description.toPlainText(), 3, tmp_path)
     window.generation_result = GenerationResult(tmp_path, [guide], 1)
@@ -347,7 +346,7 @@ def test_priorities_persist_and_same_generated_guide_can_use_both(qt_app, tmp_pa
     window.show_results(SearchResult(tmp_path, [], 3, search_profile="pose"))
     window.search_profile.setCurrentIndex(window.search_profile.findData("strict"))
     # Підпис попереднього результату не змінюється від вибору для наступного пошуку.
-    assert "Поза й анатомія" in window.subtitle.text()
+    assert "Поза й ракурс" in window.subtitle.text()
     window.search_profile.setCurrentIndex(window.search_profile.findData("pose"))
     window.close()
     shiboken6.delete(window)
@@ -364,13 +363,15 @@ def test_retry_button_picker_and_worker_use_saved_review_without_new_search(qt_a
     monkeypatch.setattr("lazyref.ui.SETTINGS", tmp_path / "settings.json")
     window = MainWindow()
     window.save_settings = lambda: None
-    window.output.setText(str(tmp_path / "out"))
+    window.settings["output_dir"] = str(tmp_path / "out")
     window.show()
     window.show_results(first)
     qt_app.processEvents()
     assert window.retry_row.isVisible() and "6" in window.retry_button.text()
     assert "аналіз не завершено" in window.empty_title.text()
     dialog = PendingReviewsDialog(tmp_path / "out", window)
+    assert dialog.worker.wait(3000)
+    qt_app.processEvents()
     assert dialog.items.count() == 1 and not dialog.resume.isEnabled()
     dialog.items.setCurrentRow(0)
     assert dialog.resume.isEnabled()
@@ -474,6 +475,68 @@ def test_partial_results_are_distinct_and_user_limit_is_preserved(qt_app, tmp_pa
     shiboken6.delete(window)
 
 
+def test_preliminary_cards_reorder_and_ignore_late_or_cancelled_updates(qt_app, tmp_path, monkeypatch):
+    from lazyref import ui
+    from PySide6.QtWidgets import QPushButton
+    from test_core import make_asset
+    from test_search_quality import rating
+    from test_wide_search import request
+    monkeypatch.setattr(ui.SearchWorker, "start", lambda self: None)
+    opened = []
+    monkeypatch.setattr(ui.QDesktopServices, "openUrl", lambda url: opened.append(url) or True)
+    window = MainWindow()
+    window.show()
+    req = request(tmp_path)
+    partial = make_asset(tmp_path, "one")
+    partial.assessment = rating(70, failed=("c3",))
+    partial.review_owned = True
+    close = make_asset(tmp_path, "two")
+    close.assessment = rating(91)
+    close.review_owned = True
+    try:
+        window.launch_search(req)
+        first = window.worker
+        first.preview_ready.emit([partial])
+        qt_app.processEvents()
+        assert window.content.currentWidget() is window.scroll and window.preview_banner.isVisible()
+        assert "Попередні результати" in window.preview_banner.text()
+        assert not window.search.isEnabled() and window.stop.isEnabled()
+        card = window.grid.itemAtPosition(0, 0).widget()
+        assert card.file_actions is None and not hasattr(card, "favorite_button")
+        assert card.file_path == partial.path and card.number.text() == "01"
+        for button in card.findChildren(QPushButton):
+            button.click()
+        assert len(opened) == 2 and Path(opened[0].toLocalFile()) == partial.path
+        assert opened[1].toString() == partial.candidate.page_url
+        first.preview_ready.emit([close, partial])
+        assert window.grid.itemAtPosition(1, 0).widget() is card and card.number.text() == "02"
+        assert window.grid.itemAtPosition(0, 0).widget().file_path == close.path
+        window.ui_text.apply_language("en", window)
+        assert "Preliminary results" in window.preview_banner.text()
+        window.cancel_search()
+        first.preview_ready.emit([partial])
+        assert window.grid.itemAtPosition(0, 0).widget().file_path == close.path
+        final = make_asset(tmp_path, "final")
+        first.completed.emit(SearchResult(tmp_path, [final], 2, cancelled=True))
+        first.finished.emit()
+        assert not window.preview_banner.isVisible() and window.search.isEnabled()
+        first.preview_ready.emit([partial])
+        assert window.grid.itemAtPosition(1, 0).widget().file_path == final.path
+        window.launch_search(req)
+        first.preview_ready.emit([close])
+        assert window.grid.count() == 0 and not window.preview_banner.isVisible()
+        window.worker.preview_ready.emit([close])
+        assert window.preview_banner.isVisible()
+        window.worker.completed.emit(SearchResult(None, [], 2, error="Test failure"))
+        window.worker.preview_ready.emit([close])
+        window.worker.finished.emit()
+        assert window.content.currentWidget() is window.empty
+        assert not window.preview_banner.isVisible() and window.grid.count() == 0
+    finally:
+        window.close()
+        shiboken6.delete(window)
+
+
 def test_generated_variants_require_selection_and_preserve_separate_counts(qt_app, tmp_path, monkeypatch):
     from lazyref.generation import GenerationResult
     from lazyref.models import SearchRequest
@@ -512,9 +575,13 @@ def test_generated_variants_require_selection_and_preserve_separate_counts(qt_ap
     shiboken6.delete(window)
 
 
-def test_generation_worker_finishes_before_choice_is_enabled(qt_app, tmp_path, monkeypatch):
+@pytest.mark.parametrize("generation_name,generation_id,search_name,search_id", [
+    ("Astra 6.2", "gpt-6.2-astra", "Astra 6.3", "gpt-6.3-astra"),
+    ("Astra 6.3", "gpt-6.3-astra", "Sol 6.2", "gpt-6.2-sol"),
+])
+def test_generation_worker_finishes_before_choice_is_enabled(
+        qt_app, tmp_path, monkeypatch, generation_name, generation_id, search_name, search_id):
     from lazyref.generation import GenerationResult
-    from lazyref.models import SearchRequest
     from test_core import picture
     monkeypatch.setattr("lazyref.ui.SETTINGS", tmp_path / "settings.json")
     guide = tmp_path / "AI.png"
@@ -528,20 +595,20 @@ def test_generation_worker_finishes_before_choice_is_enabled(qt_app, tmp_path, m
     window.save_settings = lambda: None
     window.provider.setCurrentIndex(window.provider.findData("agent_reference"))
     window.generation_count.setValue(4)
-    window.generation_model.setCurrentText("Astra 6.2")
-    window.search_model.setCurrentText("Sol 6.2")
+    window.generation_model.setCurrentText(generation_name)
+    window.search_model.setCurrentText(search_name)
     window.reasoning.set_value("xhigh")
     window.description.setPlainText("A seated man")
-    window.output.setText(str(tmp_path))
+    window.settings["output_dir"] = str(tmp_path)
     window.count.setValue(9)
     window.start_search()
     assert window.worker.wait(3000)
     qt_app.processEvents()
     assert window.generation_result and len(window.generation_result.images) == 1
     assert calls[0].count == 4 and window.generation_search_request.count == 9
-    assert calls[0].model == "gpt-6.2-astra"
+    assert calls[0].model == generation_id
     assert calls[0].reasoning_effort == "xhigh"
-    assert window.current_search_request().model == "gpt-6.2-sol"
+    assert window.current_search_request().model == search_id
     assert window.search.isEnabled() and not window.worker.isRunning()
     window.close()
     shiboken6.delete(window)
@@ -566,7 +633,7 @@ def test_saved_generation_reopens_all_variants_without_cloud_calls(qt_app, tmp_p
     monkeypatch.setattr("lazyref.ui.ReferenceGenerator.run", lambda *args: pytest.fail("No new generation expected"))
     window = MainWindow()
     window.save_settings = lambda: None
-    window.output.setText(str(tmp_path / "photos"))
+    window.settings["output_dir"] = str(tmp_path / "photos")
     window.settings["model"] = "test-model"
     window.verify_sources.setChecked(False)
     window.count.setValue(7)
@@ -603,9 +670,9 @@ def test_changing_model_after_opening_guide_applies_to_next_search(qt_app, tmp_p
     picture().save(guide)
     window = MainWindow()
     window.provider.setCurrentIndex(window.provider.findData("agent_reference"))
-    window.output.setText(str(tmp_path))
+    window.settings["output_dir"] = str(tmp_path)
     window.description.setPlainText("A man leaning over the camera")
-    window.settings["model"] = "gpt-6-sol"
+    window.search_model.set_value("gpt-6-sol")
     old_request = SearchRequest(window.description.toPlainText(), 5, tmp_path, model="gpt-6-sol")
     window.generation_search_request = old_request
     window.generation_result = GenerationResult(tmp_path, [guide], 1)
@@ -613,7 +680,7 @@ def test_changing_model_after_opening_guide_applies_to_next_search(qt_app, tmp_p
     window.launch_search = searches.append
     dialog = SettingsDialog(window.settings, window)
     try:
-        dialog.model.set_value(new_model)
+        window.search_model.set_value(new_model)
         values = dialog.values()
         values.update(codex_path="updated-codex.exe", screenshots=False, artistic_nudity=False)
         window.apply_settings(values)
@@ -669,11 +736,12 @@ def test_independent_model_choices_migrate_sync_and_persist(qt_app, tmp_path, mo
     assert window.generation_model.value() == old_model
     window.generation_model.set_value("gpt-6.1-sol")
     dialog = SettingsDialog(window.settings, window)
-    assert dialog.model.value() == "gpt-6-astra"
-    assert dialog.generation_model.value() == "gpt-6.1-sol"
-    # Вибір стандартної моделі не повинен залишати старий --model.
-    dialog.model.set_value("")
-    dialog.generation_model.set_value("gpt-6.1-terra")
+    assert not {"model", "generation_model", "reasoning_effort"} & dialog.values().keys()
+    assert window.search_model.value() == "gpt-6-astra"
+    assert window.generation_model.value() == "gpt-6.1-sol"
+    # Choosing the default must clear the old --model. Saving preferences must not undo this.
+    window.search_model.set_value("")
+    window.generation_model.set_value("gpt-6.1-terra")
     window.apply_settings(dialog.values())
     assert window.search_model.value() == ""
     assert window.generation_model.value() == "gpt-6.1-terra"
@@ -712,7 +780,7 @@ def test_repeat_search_changes_model_keeps_task_and_preserves_old_export(qt_app,
     monkeypatch.setattr("lazyref.ui.SearchPipeline.run", run)
     window = MainWindow()
     window.show()
-    window.output.setText(str(tmp_path / "results"))
+    window.settings["output_dir"] = str(tmp_path / "results")
     window.description.setPlainText("An elegant man stepping on an object, side view")
     window.count.setValue(5)
     window.verify_sources.setChecked(False)
@@ -772,6 +840,62 @@ def test_repeat_search_changes_model_keeps_task_and_preserves_old_export(qt_app,
         shiboken6.delete(window)
 
 
+def test_sol62_and_astra63_remember_separate_search_levels(qt_app, tmp_path, monkeypatch):
+    import json
+    path = tmp_path / "settings.json"
+    previous = {"model": "gpt-6.2-astra", "reasoning_effort": "high"}
+    path.write_text(json.dumps(previous), encoding="utf-8")
+    monkeypatch.setattr("lazyref.ui.SETTINGS", path)
+    window = MainWindow()
+    assert window.reasoning.value() == "high"
+    window.search_model.set_value("gpt-6.2-sol")
+    assert window.reasoning.value() == window.current_search_request().reasoning_effort == "medium"
+    window.reasoning.set_value("low")
+    window.search_model.set_value("gpt-6.3-astra")
+    assert window.reasoning.value() == window.current_search_request().reasoning_effort == "medium"
+    window.reasoning.set_value("xhigh")
+    window.generation_model.set_value("gpt-6.2-sol")
+    assert window.reasoning.value() == "xhigh"
+    window.close()
+    shiboken6.delete(window)
+
+    reopened = MainWindow()
+    for model, level in [("gpt-6.3-astra", "xhigh"), ("gpt-6.2-astra", "high"),
+                         ("gpt-6.2-sol", "low"), ("gpt-6.3-astra", "xhigh")]:
+        reopened.search_model.set_value(model)
+        assert reopened.current_search_request().reasoning_effort == level
+        assert json.loads(path.read_text(encoding="utf-8"))["reasoning_effort"] == level
+    reopened.close()
+    shiboken6.delete(reopened)
+
+
+def test_model_levels_are_independent_of_opening_and_accepting_preferences(qt_app, tmp_path, monkeypatch):
+    monkeypatch.setattr("lazyref.ui.SETTINGS", tmp_path / "settings.json")
+    window = MainWindow()
+    window.model_button.click()
+    window.reasoning.set_value("high")
+    for accept in (False, True):
+        dialog = SettingsDialog(window.settings, window)
+        assert not hasattr(dialog, "model") and not hasattr(dialog, "reasoning")
+        dialog.detail_limit.setValue(20)
+        if accept:
+            window.apply_settings(dialog.values())
+        else:
+            dialog.reject()
+        assert window.reasoning.value() == "high"
+        shiboken6.delete(dialog)
+    window.search_model.set_value("gpt-6.3-astra")
+    assert window.reasoning.value() == "medium"
+    window.reasoning.set_value("low")
+    window.search_model.set_value("gpt-6.2-sol")
+    window.model_button.click()
+    assert window.current_search_request().reasoning_effort == "medium"
+    window.search_model.set_value("gpt-6.3-astra")
+    assert window.current_search_request().reasoning_effort == "low"
+    window.close()
+    shiboken6.delete(window)
+
+
 @pytest.mark.parametrize("previous", [None, "", "invalid", ["high"], "high"])
 def test_reasoning_picker_defaults_to_medium_syncs_and_persists(qt_app, tmp_path, monkeypatch, previous):
     import json
@@ -788,8 +912,8 @@ def test_reasoning_picker_defaults_to_medium_syncs_and_persists(qt_app, tmp_path
     assert [window.reasoning.itemText(i) for i in range(window.reasoning.count())] == ["Low", "Medium", "High", "Extra high"]
     window.reasoning.set_value("xhigh")
     dialog = SettingsDialog(window.settings, window)
-    assert dialog.reasoning.currentText() == "Extra high" and dialog.values()["reasoning_effort"] == "xhigh"
-    dialog.reasoning.set_value("low")
+    assert "Extra high" in window.model_button.text() and "reasoning_effort" not in dialog.values()
+    window.reasoning.set_value("low")
     window.apply_settings(dialog.values())
     assert window.reasoning.value() == window.current_search_request().reasoning_effort == "low"
     window.close()

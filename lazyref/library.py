@@ -9,6 +9,8 @@ import re
 import stat
 from threading import Event
 
+from .models import MUSEUM_ART, MUSEUM_PHOTOS
+
 
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp"}
 SKIP_DIRECTORIES = {".git", ".venv", ".lazyref", "__pycache__", "node_modules",
@@ -64,6 +66,8 @@ class LibraryImage:
     identity: tuple = ()
     cropped: bool = False
     review_owned: bool = False
+    museum_label: str = ""
+    museum_details: str = ""
 
     @property
     def deletion_error(self):
@@ -74,7 +78,8 @@ class LibraryImage:
 
     @property
     def search_text(self):
-        return " ".join((self.description, self.model, str(self.path.relative_to(self.root)))).casefold()
+        return " ".join(filter(None, (self.description, self.model, str(self.path.relative_to(self.root)),
+                                      self.museum_label, self.museum_details))).casefold()
 
     def checked(self):
         path = checked_file(self.path, self.root)
@@ -95,7 +100,8 @@ def file_identity(path):
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def image_record(path, root, kind, *, description="", model="", archived=False, cropped=False, review_owned=False):
+def image_record(path, root, kind, *, description="", model="", archived=False, cropped=False, review_owned=False,
+                 source=None):
     path = checked_file(Path(path), Path(root))
     # Архівування змінює час деяких файлів; спочатку беремо дату з імені добірки.
     timestamp = path.stat().st_mtime
@@ -107,8 +113,12 @@ def image_record(path, root, kind, *, description="", model="", archived=False, 
             except ValueError:
                 pass
             break
+    museum_label = details = ""
+    if kind == "reference" and isinstance(source, dict) and source.get("provider") in MUSEUM_ART + MUSEUM_PHOTOS:
+        museum_label = "Твір мистецтва" if source["provider"] in MUSEUM_ART else "Архівне фото"
+        details = " · ".join(filter(None, (text(source.get(k))[:200] for k in ("source", "title", "creator", "description"))))
     return LibraryImage(path, Path(root).absolute(), kind, text(description), text(model),
-                        archived, timestamp, file_identity(path), cropped, review_owned)
+                        archived, timestamp, file_identity(path), cropped, review_owned, museum_label, details)
 
 
 def scan_library(workspace: Path, extra_roots=(), cancel: Event | None = None) -> LibraryScan:
@@ -120,12 +130,12 @@ def scan_library(workspace: Path, extra_roots=(), cancel: Event | None = None) -
     roots += [Path(p).expanduser().absolute() for p in extra_roots if str(p).strip()]
     visited, images, fallbacks = set(), {}, []
 
-    def add(path, root, kind, data):
+    def add(path, root, kind, data, source=None):
         if path in images:
             return
         images[path] = image_record(path, root, kind, description=data.get("description"),
             model=data.get("requested_model"), archived=path.is_relative_to(workspace / "archive"),
-            cropped=data.get("kind") == "lazyref_crop")
+            cropped=data.get("kind") == "lazyref_crop", source=source)
 
     def read_manifest(path, root):
         if is_link(path) or path.stat().st_size > 32 * 1024 * 1024:
@@ -155,7 +165,8 @@ def scan_library(workspace: Path, extra_roots=(), cancel: Event | None = None) -
                 if not isinstance(row, dict):
                     raise ValueError("Некоректний запис зображення")
                 image = relative_image(path.parent, row.get(key))
-                add(image, root, kind, row if key == "image" else data)
+                add(image, root, kind, row if key == "image" else data,
+                    row.get("source") if name == "manifest.json" else None)
             except FileNotFoundError:
                 # Видалені/переміщені фото не повертаються після оновлення.
                 continue

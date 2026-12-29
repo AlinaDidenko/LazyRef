@@ -11,14 +11,14 @@ from PIL import Image, ImageOps, ImageStat
 from .models import Asset, Candidate, check_cancel
 from .access import SourceBlocked
 from .authenticity import GeneratedImage, check_generation_metadata
-from .photo_filters import LowResolution, check_resolution
+from .photo_filters import LowResolution, check_resolution, high_resolution
 from .download_budget import request_budget
 
 Image.MAX_IMAGE_PIXELS = 40_000_000
 MAX_BYTES = 20_000_000
 
 
-def prepare(data: bytes, candidate: Candidate, directory: Path, method: str, *, verify_sources=True) -> Asset:
+def _decode_rgb(data: bytes, *, verify_sources: bool) -> Image.Image:
     if len(data) > MAX_BYTES:
         raise ValueError("Фото завелике.")
     with warnings.catch_warnings():
@@ -27,10 +27,26 @@ def prepare(data: bytes, candidate: Candidate, directory: Path, method: str, *, 
             original.load()
             if verify_sources:
                 check_generation_metadata(original)
-            frame = ImageOps.exif_transpose(original).convert("RGB")
+            frame = ImageOps.exif_transpose(original)
+            if "A" in frame.getbands() or "transparency" in frame.info:
+                # A JPEG cannot represent transparency. Discarding alpha reveals
+                # arbitrary hidden colour data from transparent PNG/WebP pixels.
+                rgba = frame.convert("RGBA")
+                opaque = Image.new("RGB", rgba.size, "white")
+                opaque.paste(rgba, mask=rgba.getchannel("A"))
+                return opaque
+            return frame.convert("RGB")
+
+
+def _save_full(frame: Image.Image, candidate: Candidate, directory: Path, method: str, *,
+               high_quality_only=False) -> Asset:
     if min(frame.size) < 180:
         raise ValueError("Фото замале для референсу.")
     frame.thumbnail((4096, 4096))
+    # Check the freshly decoded, EXIF-oriented and scaled pixels *after* the
+    # download. Do not write two doomed JPEGs or suppress any fallback URL.
+    if high_quality_only and not high_resolution(*frame.size):
+        raise LowResolution(*frame.size)
     path = directory / f"{candidate.id}.jpg"
     preview = directory / f"{candidate.id}-preview.jpg"
     frame.save(path, "JPEG", quality=94)
@@ -38,6 +54,12 @@ def prepare(data: bytes, candidate: Candidate, directory: Path, method: str, *, 
     frame.thumbnail((1100, 1100))
     frame.save(preview, "JPEG", quality=88)
     return Asset(candidate, path, preview, width, height, method)
+
+
+def prepare(data: bytes, candidate: Candidate, directory: Path, method: str, *,
+            verify_sources=True, high_quality_only=False) -> Asset:
+    frame = _decode_rgb(data, verify_sources=verify_sources)
+    return _save_full(frame, candidate, directory, method, high_quality_only=high_quality_only)
 
 
 def download(candidate: Candidate, directory: Path, network) -> Asset:
@@ -48,7 +70,7 @@ def download(candidate: Candidate, directory: Path, network) -> Asset:
         if path.stat().st_size > MAX_BYTES:
             raise ValueError("Локальний файл завеликий.")
         return check_resolution(prepare(path.read_bytes(), candidate, directory, "local",
-            verify_sources=getattr(network, "verify_sources", True)), high_quality_only)
+            verify_sources=getattr(network, "verify_sources", True), high_quality_only=high_quality_only), high_quality_only)
     last_error = None
     resolution_error = None
     with request_budget(network) as budget:
@@ -59,7 +81,8 @@ def download(candidate: Candidate, directory: Path, network) -> Asset:
             budget.check_direct()
             try:
                 asset = prepare(network.get(url, max_bytes=MAX_BYTES), candidate, directory,
-                    "download" if url == candidate.image_url else "preview", verify_sources=getattr(network, "verify_sources", True))
+                    "download" if url == candidate.image_url else "preview",
+                    verify_sources=getattr(network, "verify_sources", True), high_quality_only=high_quality_only)
                 check_cancel(network.cancel)
                 return check_resolution(asset, high_quality_only)
             except Exception as exc:
@@ -87,23 +110,29 @@ def screening_preview(candidate: Candidate, directory: Path, network):
             try:
                 data = network.get(url, max_bytes=MAX_BYTES)
                 check_cancel(network.cancel)
-                with warnings.catch_warnings():
-                    warnings.simplefilter("error", Image.DecompressionBombWarning)
-                    with Image.open(BytesIO(data)) as original:
-                        original.load()
-                        if getattr(network, "verify_sources", True):
-                            check_generation_metadata(original)
-                        frame = ImageOps.exif_transpose(original).convert("RGB")
+                frame = _decode_rgb(data, verify_sources=getattr(network, "verify_sources", True))
                 if min(frame.size) < 64:
                     raise ValueError("Мініатюра замала навіть для попереднього відбору.")
                 full = None
-                if url == candidate.image_url and min(frame.size) >= 180:
-                    full = prepare(data, candidate, directory, "download", verify_sources=getattr(network, "verify_sources", True))
+                original_size = None
+                # Keep the same screening image even for a small original. In
+                # HD mode there is no use writing two JPEGs that would fail the
+                # size check. A selected candidate can still retry the original
+                # when screening_preview() is called directly, while wide search
+                # uses original_size to avoid screening or re-downloading it.
+                if url == candidate.image_url:
+                    original_size = frame.size
+                    if (min(frame.size) >= 180
+                            and (not getattr(network, "high_quality_only", False) or high_resolution(*frame.size))):
+                        # thumbnail() changes its input. Keep the 448px version
+                        # independent of the 4096px and 1100px resizes.
+                        full = _save_full(frame.copy(), candidate, directory, "download")
                 frame.thumbnail((448, 448))
                 path = directory / f"{candidate.id}-screen.jpg"
                 frame.save(path, "JPEG", quality=80)
                 check_cancel(network.cancel)
-                return Asset(candidate, path, path, *frame.size, "screening_thumbnail"), full
+                return Asset(candidate, path, path, *frame.size, "screening_thumbnail",
+                             original_size=original_size), full
             except (Cancelled, SourceBlocked, GeneratedImage, TimeoutError):
                 raise
             except Exception as exc:
@@ -122,7 +151,7 @@ class DuplicateIndex:
         return self.add_with_index(path)[1]
 
     @staticmethod
-    def _describe(path: Path):
+    def describe(path: Path):
         with Image.open(path) as source, source.convert("RGB") as image:
             exact = hashlib.sha256(image.tobytes()).hexdigest()
             perceptual = imagehash.phash(image)
@@ -134,16 +163,30 @@ class DuplicateIndex:
         return exact, perceptual, difference, color, ratio, quality
 
     def replace(self, index: int, path: Path):
+        self.replace_description(index, self.describe(path))
+
+    def replace_description(self, index: int, description):
         """Оновлює групу за фактично обраним фото, зберігаючи її індекс."""
-        self.records[index] = self._describe(path)
+        self.records[index] = description
 
     def add_with_index(self, path: Path, *, preferred=()) -> tuple[int, bool]:
+        return self.add_description(self.describe(path), preferred=preferred)
+
+    def add_description(self, description, *, preferred=()) -> tuple[int, bool]:
         """Повертає сталий індекс групи й ознаку нового фото.
 
         За кількох збігів надає перевагу вказаним групам, не змінюючи
         правила допуску більшої копії до незалежного оцінювання.
         """
-        exact, perceptual, difference, color, ratio, quality = self._describe(path)
+        match = self.find_description(description, preferred=preferred)
+        if match is not None:
+            return match, False
+        self.records.append(description)
+        return len(self.records) - 1, True
+
+    def find_description(self, description, *, preferred=()):
+        """Look up a normalized photo without adding it to this group."""
+        exact, perceptual, difference, color, ratio, quality = description
         preferred_indices = set(preferred)
         first_match = None
         for index, (old_exact, old_hash, old_difference, old_color, old_ratio, old_quality) in enumerate(self.records):
@@ -159,10 +202,7 @@ class DuplicateIndex:
                     and (not self.allow_larger or quality <= old_quality))
             if duplicate:
                 if not preferred_indices or index in preferred_indices:
-                    return index, False
+                    return index
                 if first_match is None:
                     first_match = index
-        if first_match is not None:
-            return first_match, False
-        self.records.append((exact, perceptual, difference, color, ratio, quality))
-        return len(self.records) - 1, True
+        return first_match

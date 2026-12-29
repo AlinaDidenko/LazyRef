@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import asdict
+import json
 from threading import Event
 
 import pytest
@@ -68,6 +69,27 @@ def retain_rating(session, storage):
         warning = remember(session.path, session.data["id"], {
             "photo": {"key": row_key(context, session.data["assets"][0]), "assessment": asdict(rating)}})
         assert warning is None
+
+
+@pytest.mark.parametrize("pending", [True, False])
+def test_wide_session_with_retired_option_can_resume(tmp_path, pending):
+    session = create_session(tmp_path)
+    assert "adaptive_search" not in session.data["request"]
+    session.data["request"].update(search_strategy="wide", adaptive_search=True)
+    session.save()
+    if not pending:
+        retain_rating(session, "committed")
+
+    restored = ReviewSession.load(session.path)
+    request = restored.request()
+    assert request.search_strategy == "wide" and "adaptive_search" not in asdict(request)
+    assert restored.pending_for(request) == int(pending)
+    client = RecordingClient()
+    result = retry_review(session.path, Event(), client=client, save_only=not pending)
+    assert not result.error and len(result.assets) == 1
+    assert len(client.calls) == int(pending)
+    manifest = json.loads((result.folder / "manifest.json").read_text(encoding="utf-8"))
+    assert "adaptive_search" not in manifest
 
 
 @pytest.mark.parametrize("storage", ["receipt", "committed"])

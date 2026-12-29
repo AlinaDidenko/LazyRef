@@ -92,11 +92,13 @@ def wait_until_ready(directory, thread, results, timeout=5):
 
 
 @pytest.mark.parametrize("stage", ["dns", "connect", "body"])
-@pytest.mark.parametrize("stop", ["cancel", "deadline"])
+@pytest.mark.parametrize("stop", ["cancel", "deadline", "stop_prefetch"])
 def test_real_worker_stops_promptly_in_each_blocked_stage(native_worker, stage, stop):
     client, cancel, directory = native_worker(stage)
     clock = [0.0]
     budget = DownloadBudget(lambda: clock[0]) if stop == "deadline" else DownloadBudget()
+    if stop == "stop_prefetch":
+        budget.interrupt = Event()
     results = []
 
     def fetch():
@@ -118,6 +120,8 @@ def test_real_worker_stops_promptly_in_each_blocked_stage(native_worker, stage, 
         stopped_at = time.monotonic()
         if stop == "cancel":
             cancel.set()
+        elif stop == "stop_prefetch":
+            budget.interrupt.set()
         else:
             clock[0] = 45.0
         thread.join(timeout=2)
@@ -125,7 +129,8 @@ def test_real_worker_stops_promptly_in_each_blocked_stage(native_worker, stage, 
         assert not thread.is_alive(), "HTTP request did not stop promptly"
         assert elapsed < 2
         assert len(results) == 1
-        assert isinstance(results[0], Cancelled if stop == "cancel" else TimeoutError)
+        assert isinstance(results[0], TimeoutError if stop == "deadline" else Cancelled)
+        assert cancel.is_set() == (stop == "cancel")
         assert process.poll() is not None, "Owned HTTP worker survived the stopped request"
         assert tree.closed_cleanly  # Includes waiting for an empty Windows Job.
         assert client.process is None

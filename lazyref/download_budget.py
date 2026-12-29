@@ -10,6 +10,8 @@ import math
 import time
 from typing import Callable
 
+from .models import check_cancel
+
 
 DIRECT_DOWNLOAD_SECONDS = 45.0
 EXTENDED_DOWNLOAD_SECONDS = 70.0
@@ -27,12 +29,17 @@ class DownloadBudget:
     for an extension. Repeated observations without new bytes are not progress.
     """
 
-    def __init__(self, clock: Callable[[], float] | None = None):
+    def __init__(self, clock: Callable[[], float] | None = None, *, max_seconds=CANDIDATE_DOWNLOAD_SECONDS):
+        if not math.isfinite(max_seconds) or max_seconds <= 0:
+            raise ValueError("Time limit must be finite and positive")
         self._clock = clock if clock is not None else time.monotonic
+        # A failed screening batch can stop a speculative download without
+        # cancelling the rest of the search (e.g. review of earlier matches).
+        self.interrupt = None
         self.started_at = self._clock()
-        self._direct_deadline = self.started_at + DIRECT_DOWNLOAD_SECONDS
-        self._hard_direct_deadline = self.started_at + EXTENDED_DOWNLOAD_SECONDS
-        self._total_deadline = self.started_at + CANDIDATE_DOWNLOAD_SECONDS
+        self._direct_deadline = self.started_at + min(DIRECT_DOWNLOAD_SECONDS, max_seconds)
+        self._hard_direct_deadline = self.started_at + min(EXTENDED_DOWNLOAD_SECONDS, max_seconds)
+        self._total_deadline = self.started_at + min(CANDIDATE_DOWNLOAD_SECONDS, max_seconds)
         self._extended = False
         self._direct_expired = False
         self._resource_id = object()
@@ -108,6 +115,8 @@ class DownloadBudget:
         never starts a fresh 25-second timer if the watchdog checks late.
         Expiring direct download still permits the browser's separate budget.
         """
+        if self.interrupt is not None:
+            check_cancel(self.interrupt)
         now = self._clock()
         if not self._direct_expired and now < self._direct_deadline:
             return self._direct_deadline - now

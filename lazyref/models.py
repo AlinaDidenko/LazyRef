@@ -7,6 +7,19 @@ from .priorities import PROFILES, required
 from .reasoning import DEFAULT_REASONING_EFFORT, validate_reasoning
 
 
+MUSEUM_PHOTOS = ("artic_photo", "met_photo")
+MUSEUM_ART = ("artic_art", "met_art")
+SELECTION_MODES = ("more", "precise")
+
+
+def selection_limit(count, mode):
+    """The search target stays fixed. Extra slots use already reviewed files only."""
+    return max(count, min(20, 3 * count)) if mode == "more" else count
+
+
+SEARCH_SCHEDULES = ("pipeline", "sequential", "paired", "classic")
+
+
 class Cancelled(Exception):
     """Користувач зупинив роботу. Уже оцінені результати можна зберегти."""
 
@@ -14,6 +27,14 @@ class Cancelled(Exception):
 def check_cancel(event: Event) -> None:
     if event.is_set():
         raise Cancelled()
+
+
+@dataclass(frozen=True)
+class SearchContinuation:
+    """In-memory only. No file names, raw images or past ratings travel with a new search."""
+
+    signatures: tuple = ()
+    queries: tuple[str, ...] = ()
 
 
 @dataclass
@@ -41,9 +62,31 @@ class SearchRequest:
     custom_criteria: list[dict] | None = None
     enhanced_dedup: bool = False
     high_quality_only: bool = False
+    public_photo_search: bool = False
+    pexafy_mode: str = "off"  # Upload choices apply only to this search.
+    museum_photos: bool = False
+    museum_art: bool = False
+    search_schedule: str = "pipeline"
+    continuation: SearchContinuation | None = field(default=None, repr=False, compare=False)
+
+    # "standard" preserves the original export when restoring pre-0.16 reviews.
+    selection_mode: str = "standard"
+    only_new: bool = False
+
+    @property
+    def result_limit(self):
+        return selection_limit(self.count, self.selection_mode)
+
+    @property
+    def tracks_photos(self):
+        return self.only_new or self.selection_mode in SELECTION_MODES
 
     def validate(self) -> None:
         validate_reasoning(self.reasoning_effort)
+        if self.selection_mode not in (*SELECTION_MODES, "standard"):
+            raise ValueError("Невідомий режим добірки.")
+        if type(self.only_new) is not bool:
+            raise ValueError("Перемикач «Тільки нові фото» має бути ON або OFF.")
         if self.reference_mode not in {"pose", "visual"}:
             raise ValueError("Невідомий режим зразка.")
         if self.reference_mode == "visual" and self.reference_image is None:
@@ -65,8 +108,21 @@ class SearchRequest:
             validate_choices(self.custom_criteria)
         if self.search_strategy not in {"legacy", "wide"}:
             raise ValueError("Невідомий алгоритм пошуку.")
+        if self.continuation is not None and (not isinstance(self.continuation, SearchContinuation)
+                                              or self.search_strategy != "wide"):
+            raise ValueError("Продовжити можна лише широкий пошук.")
+        if self.search_schedule not in SEARCH_SCHEDULES:
+            raise ValueError("Невідомий режим виконання пошуку.")
         if type(self.verify_sources) is not bool:
             raise ValueError("Перевірка джерела має бути ON або OFF.")
+        if type(self.public_photo_search) is not bool:
+            raise ValueError("Пошук у фотокаталогах має бути ON або OFF.")
+        if type(self.museum_photos) is not bool or type(self.museum_art) is not bool:
+            raise ValueError("Параметри пошуку в музеях мають бути ON або OFF.")
+        if self.pexafy_mode not in ("off", "text", "image", "combined"):
+            raise ValueError("Невідомий режим Pexafy.")
+        if self.pexafy_mode in ("image", "combined") and self.reference_image is None:
+            raise ValueError("Обери зображення для пошуку в Pexafy.")
         if type(self.enhanced_dedup) is not bool or type(self.high_quality_only) is not bool:
             raise ValueError("Фільтри повторів і якості мають бути ON або OFF.")
         if not 20 <= self.discovery_limit <= 300 or not 8 <= self.detail_limit <= 120:
@@ -80,8 +136,26 @@ class SearchRequest:
             raise ValueError("Пошук працює лише через агент Codex.")
 
     @property
+    def execution_mode(self):
+        # Both Hybrid profiles use the same two-worker pipeline. The selected
+        # profile still travels with the saved request and the export.
+        return "pipeline" if self.search_schedule == "classic" else self.search_schedule
+
+    @property
+    def classic_assessment(self):
+        return (self.search_strategy == "wide" and self.search_schedule == "classic"
+                and self.search_profile == "custom")
+
+    @property
     def allows_artistic_nudity(self):
         return self.artistic_nudity
+
+    def allows_museum(self, provider):
+        if provider in MUSEUM_PHOTOS:
+            return self.search_strategy == "wide" and self.museum_photos
+        if provider in MUSEUM_ART:
+            return self.search_strategy == "wide" and self.museum_art
+        return False
 
     @property
     def search_description(self):
@@ -122,6 +196,10 @@ class Candidate:
     source_kind: str = "unknown"
     source_checked: bool = False
 
+    @property
+    def is_museum_art(self):
+        return self.provider in MUSEUM_ART
+
 
 @dataclass
 class Assessment:
@@ -147,7 +225,10 @@ class Assessment:
 
     @property
     def is_close(self) -> bool:
-        return self.eligible and self.score >= 75 and self.coverage == 1
+        return self.close_for()
+
+    def close_for(self, candidate: Candidate | None = None):
+        return self._eligible(candidate) and self.score >= 75 and self.coverage == 1
 
     @property
     def unmet_criteria(self) -> list[str]:
@@ -174,8 +255,12 @@ class Assessment:
 
     @property
     def eligible(self) -> bool:
+        return self._eligible()
+
+    def _eligible(self, candidate: Candidate | None = None):
         # OFF не стверджує, що зображення є справжнім фото.
-        medium_ok = (self.media in {"photo", "video_frame"} and self.confidence == "high" if self.verify_sources
+        media = {"illustration"} if candidate and candidate.is_museum_art else {"photo", "video_frame"}
+        medium_ok = (self.media in media and self.confidence == "high" if self.verify_sources
                      else self.media == "unverified" and self.confidence == "not_checked")
         return (medium_ok and self.score >= 60
                 and self.coverage >= 2 / 3
@@ -184,8 +269,10 @@ class Assessment:
                         if c.get("kind") == "subject" and required(c, self.search_profile)))
                 and self.reference_type in {"ordinary", "adult_artistic_nude"})
 
-    def eligible_for(self, request: SearchRequest):
-        return (self.verify_sources == request.verify_sources and self.eligible
+    def eligible_for(self, request: SearchRequest, candidate: Candidate | None = None):
+        if candidate and candidate.provider in MUSEUM_PHOTOS + MUSEUM_ART and not request.allows_museum(candidate.provider):
+            return False
+        return (self.verify_sources == request.verify_sources and self._eligible(candidate)
                 and (self.reference_type == "ordinary" or request.allows_artistic_nudity))
 
 
@@ -199,6 +286,14 @@ class Asset:
     method: str = "download"
     assessment: Assessment | None = None
     review_owned: bool = False  # Internal session copy required for recovery.
+    original_size: tuple[int, int] | None = None  # Verified image_url size, never a separate thumbnail.
+
+    @property
+    def is_close(self):
+        return self.assessment is not None and self.assessment.close_for(self.candidate)
+
+    def eligible_for(self, request):
+        return self.assessment is not None and self.assessment.eligible_for(request, self.candidate)
 
 
 @dataclass
@@ -228,4 +323,13 @@ class SearchResult:
     enhanced_dedup: bool = False
     high_quality_only: bool = False
     low_resolution_rejected: int = 0
+    partial_search: bool = False
+    continuation: SearchContinuation | None = field(default=None, repr=False, compare=False)
+    previously_shown: int = 0
+    elapsed_seconds: float | None = None
+    first_result_seconds: float | None = None
+    pose_changes: int = 0
+    pose_compared: int = 0
+    pose_status: str = ""
+    selection: dict = field(default_factory=dict)
 

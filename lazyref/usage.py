@@ -1,23 +1,25 @@
-"""Локальний облік статистики Codex JSONL. Жодних мережевих викликів.
+"""Локальний облік статистики Codex і Responses API. Жодних мережевих викликів.
 
 Зберігаємо лише лічильники й ідентифікатори запусків, без промптів або ключів.
 Невідоме значення — None, не нуль. Кеш і міркування вже входять у вхід/вихід.
 """
 from copy import deepcopy
 from datetime import datetime, timezone
-from functools import partial
+from functools import partial, wraps
+from threading import RLock
 import json
 from pathlib import Path
 from uuid import uuid4
 
 from .i18n import DEFAULT_LANGUAGE, translate
 
+USAGE_SOURCES = ("codex_exec_jsonl", "openai_responses", "lazyref_mixed")
 FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens",
           "output_tokens", "reasoning_output_tokens")
 STAGES = {"generation": "Генерація ШІ-зразків", "planning": "Планування",
           "search": "Пошук зображень", "screening": "Попередній відбір мініатюр",
           "source_check": "Перевірка джерел", "assessment": "Аналіз фото", "other": "Інші виклики"}
-NOTE = ("Це токени, повідомлені Codex CLI. Витрати інструмента генерації зображень та інших "
+NOTE = ("Це токени, повідомлені Codex або OpenAI API. Витрати інструмента генерації зображень та інших "
         "сервісів можуть не мати окремого лічильника в цьому звіті. Це не відсоток ліміту й не сума грошей.")
 
 
@@ -50,8 +52,18 @@ def summarize(calls):
         "reported_turns_by_field": {key: sum(t["usage"][key] is not None for t in turns) for key in FIELDS}}
 
 
+def _serialized(function):
+    """Protect whole mutations, snapshots and both atomic files with one run lock."""
+    @wraps(function)
+    def locked(self, *args, **kwargs):
+        with self._lock:
+            return function(self, *args, **kwargs)
+    return locked
+
+
 class UsageLedger:
     def __init__(self, path: Path, kind: str, related_generation=None, previous_attempts=None):
+        self._lock = RLock()
         self.path = path
         self.mirror_path = None
         self.calls = []
@@ -62,9 +74,15 @@ class UsageLedger:
         self.write_error = ""
         self.save(strict=True)  # Перевіряємо збереження до першого хмарного виклику.
 
+    @_serialized
     def snapshot(self):
+        by_provider = {name: summarize([c for c in self.calls if c.get("provider", "codex") == name])
+                       for name in ("openai_api", "codex")}
+        source = "codex_exec_jsonl"
+        if by_provider["openai_api"]["calls"]:
+            source = "lazyref_mixed" if by_provider["codex"]["calls"] else "openai_responses"
         return deepcopy({"version": 1, "run_id": self.run_id, "kind": self.kind,
-            "created_at": self.created_at, "source": "codex_exec_jsonl",
+            "created_at": self.created_at, "source": source, "by_provider": by_provider,
             "summary": summarize(self.calls),
             "by_stage": {stage: summarize([c for c in self.calls if c["stage"] == stage]) for stage in STAGES},
             "calls": self.calls, "related_generation": self.related_generation,
@@ -72,6 +90,7 @@ class UsageLedger:
             "all_attempts_summary": summarize([c for u in self.previous_attempts for c in u["calls"]] + self.calls),
             "write_error": self.write_error, "note": NOTE})
 
+    @_serialized
     def save(self, strict=False):
         try:
             payload = json.dumps(self.snapshot(), ensure_ascii=False, indent=2)
@@ -85,8 +104,11 @@ class UsageLedger:
             if strict:
                 raise OSError(self.write_error)
 
-    def begin(self, stage, model, image_count):
-        record = {"id": str(uuid4()), "stage": stage, "requested_model": model or None,
+    @_serialized
+    def begin(self, stage, model, image_count, *, reasoning_effort='', service_tier=''):
+        record = {"id": str(uuid4()), "stage": stage, "requested_model": model or None, "provider": "codex",
+            "requested_reasoning_effort": reasoning_effort or None,
+            "requested_service_tier": service_tier or None,
             "image_count": image_count, "started_at": now(), "finished_at": None,
             "status": "running", "thread_id": None, "turns": []}
         self.calls.append(record)
@@ -97,7 +119,18 @@ class UsageLedger:
 class UsageCall:
     def __init__(self, ledger, record):
         self.ledger, self.record = ledger, record
+        self._lock = ledger._lock
 
+    @_serialized
+    def transport(self, name, fallback=""):
+        if name not in ("codex", "openai_api") or fallback not in ("", "key", "quota", "model"):
+            raise ValueError("Invalid provider")
+        self.record["provider"] = name
+        if fallback:
+            self.record["api_fallback"] = fallback
+        self.ledger.save()
+
+    @_serialized
     def observe(self, event):
         event_type = event.get("type")
         if event_type == "thread.started":
@@ -118,6 +151,7 @@ class UsageCall:
             return
         self.ledger.save()
 
+    @_serialized
     def finish(self, status):
         self.record.update(status=status, finished_at=now())
         self.ledger.save()
@@ -162,7 +196,7 @@ def format_usage_report(data, *, language=DEFAULT_LANGUAGE):
             tr("  Вхід: {input} · вихід: {output}", input=number(total["input_tokens"]), output=number(total["output_tokens"])),
             tr("  Із входу — кеш: {cached}; із виходу — міркування: {reasoning}",
                cached=detail("cached_input_tokens"), reasoning=detail("reasoning_output_tokens")),
-            tr("  Запусків Codex: {count} · з повними лічильниками: {complete}",
+            tr("  Викликів — {count} · з повними лічильниками — {complete}",
                count=summary["calls"], complete=summary["complete_calls"]),
         ]
         if summary["incomplete_calls"]:
@@ -170,6 +204,20 @@ def format_usage_report(data, *, language=DEFAULT_LANGUAGE):
         return "\n".join(lines)
 
     lines = [describe(tr("Поточний запуск"), data["summary"])]
+    by_provider = data.get("by_provider") or {}
+    if isinstance(by_provider, dict):
+        for name, title in (("openai_api", "OpenAI API"), ("codex", "Codex")):
+            group = by_provider.get(name)
+            if isinstance(group, dict) and group.get("calls"):
+                amount = (group.get("reported_tokens") or {}).get("total_tokens")
+                lines.append(tr("{name} · викликів {calls} · токенів {total}",
+                                name=title, calls=group["calls"], total=number(amount)))
+    reasons = {c.get("api_fallback") for c in data.get("calls", []) if isinstance(c, dict)
+               and isinstance(c.get("api_fallback"), str)}
+    if "quota" in reasons:
+        lines.append(tr("API повідомив про вичерпання балансу. Пошук продовжив Codex."))
+    elif reasons:
+        lines.append(tr("API недоступний. Запити виконано через Codex."))
     for stage, summary in data["by_stage"].items():
         if summary["calls"]:
             lines += ["", describe(tr(STAGES[stage]), summary)]

@@ -1,96 +1,121 @@
-# LazyRef
+# LazyRef Hybrid
 
-**Version 0.13.1 · Windows x64 · English and Ukrainian**
+**Windows x64 · 0.17.1 · English and Ukrainian**
 
-LazyRef helps artists find photo references for a pose, camera angle, or specific detail. Search from a description or an image, compare the results, and save useful references with their sources and match notes. LazyRef uses your installed Codex CLI for search, analysis, and AI pose guides.
+[Українська інструкція](START_HERE.md) · [Optional sources and keys](API_KEYS.md#english) · [Troubleshooting](#troubleshooting)
 
-## Install on Windows
+LazyRef helps artists find photo references by description, by an image or by a generated pose guide. Compare poses, keep useful partial matches and return to previous selections in Galleries. The app saves photos alongside their source links.
 
-1. Download and run **LazyRef-0.13.1-Windows-x64-Setup.exe** from the repository's Releases page. The installer supports Windows 10 version 22H2 and Windows 11 on x64 and includes Python and the application libraries.
-2. Install the Codex CLI and sign in with `codex login` to use photo search, analysis, and image generation. Check the connection with `codex login status`. Your account needs access to the selected model and tools. [Codex CLI documentation](https://learn.chatgpt.com/docs/codex/cli)
-3. Open **LazyRef** from the Start menu. Choose **English** or **Ukrainian** in the quick start guide. You can change it later under **Settings → Interface language**. If LazyRef cannot locate Codex automatically, select the native `codex.exe` in Settings.
+**Before you start** — web search and model review use an internet connection and your own Codex CLI sign-in. No photo service key or separate OpenAI API key is required for a normal search. Local pose comparison uses the [bundled models](lazyref/pose_data/README.md).
 
-The installer is unsigned, so Windows may show a publisher warning. `SHA256SUMS.txt` in the release lists the checksums for the installer and the bundled Qt source archive.
+## Start on Windows
 
-## Find references
+### If you downloaded the source from GitHub
 
-- **Description → photos.** Describe the pose, view, or scene, choose a reference count, and start the search.
-- **AI pose guide → photos.** Generate a few pose guides from a description. Choose a useful guide and search for photographic matches. The generated guides have their own gallery.
-- **Image → references.** Use a photo from your computer, a saved reference, an AI guide, or a crop from a gallery. Describe the pose or detail you want to match. You can redo the search with another model using the same image.
+1. **Extract the whole ZIP** into a writable folder, for example `Documents\LazyRefHybrid`. Open the folder containing `setup.bat`, `run.bat` and `lazyref`. Keep the files together.
+2. Install [64-bit Python for Windows](https://www.python.org/downloads/windows/). Python 3.13 or 3.14 is recommended. Make sure `python` or the `py` launcher is available in a new PowerShell window.
+3. Double-click **setup.bat**. It creates a local `.venv`, downloads the packages and checks them. Wait for **LazyRef is ready**. You only need this step for a fresh copy or when the dependencies change.
+4. Follow the [Codex CLI installation instructions](https://developers.openai.com/codex/cli/) for Windows. Open a new PowerShell window and run these two commands, one at a time.
 
-The requested count is a target. Search results may include partial matches with an explanation of the differences. The result header can be expanded to see the model, guide, and search statistics.
+   ```powershell
+   codex --version
+   codex login
+   ```
 
-The first-run guide stays available under **Settings → Open quick start guide** after you dismiss it. **Open folder** opens the current result, selected image, or default destination.
+   [Sign in with your own ChatGPT account](https://developers.openai.com/codex/auth/). Availability of image search and image generation depends on the tools available to that account.
 
-## Work with your library
+5. Double-click **run.bat**. On the first screen, select **English** at the top and click **Got it**. **Start LazyRef.vbs** is an optional shortcut for systems with Windows Script Host.
 
-**Galleries** opens saved references and AI images. You can filter by description, model, name, current or archived status, favorite, and collection. Galleries work locally and display up to 24 images per page. LazyRef scans its results and generation folders, any supported archives in the data folder, and result folders you have selected. Use **Refresh** after adding or restoring files.
+To run the same steps from PowerShell, open the extracted folder in File Explorer, type `powershell` in the address bar and press Enter. After installing Python and Codex CLI, run `.\setup.bat` once and `.\run.bat` whenever you want to open LazyRef.
 
-Use the context menu on an image to search from it, crop it, reveal it in Explorer, or send it to the Windows Recycle Bin. A source retained for retrying or saving an unfinished session is protected from deletion. Favorites and collection membership are stored in SQLite. The same image can belong to several collections. Separate file copies can carry their own favorites and collections. On NTFS, moving a file within the same volume retains its identity and marks.
+### If you already have the Windows installer build
 
-Imports accept single-frame PNG, JPEG, and WebP files up to 20 MB and 40 megapixels, with a minimum size of 32 × 32 pixels. An import preserves the original image bytes. The crop tool saves a separate PNG at the original pixel scale, accounts for EXIF rotation, and preserves 16-bit grayscale data. The crop must be at least 32 × 32 pixels and fit the 20 MB limit. You can save it to its gallery or use it to start a detail search.
+The installed edition includes Python. Sign in to Codex CLI as described above, then open **LazyRef Hybrid** from the Start menu. The source ZIP and the Windows installer are separate downloads.
 
-## Search controls
+You can always change the language in **Settings → General → Interface language → Save**. In Ukrainian, select **Налаштування → Основне → Мова інтерфейсу → English → Зберегти**. Open the guide again with **Settings → Open quick start guide**.
 
-- **Exact description** weighs clothing, setting, and other details alongside the pose. **Pose and anatomy** prioritizes pose, camera angle, and points of support.
-- **Custom priorities** lets you edit up to ten criteria, set each to required, preferred, or ignored, and add your own. At least one criterion must be required. Close matches meet every required criterion, and preferred criteria help rank results.
-- **Model and reasoning** can be selected for search and generation. Available models depend on your Codex account. Medium is the default reasoning level. Extra high is sent to the CLI as `xhigh`.
-- **Source verification** checks the source and signs of photographic origin. With it turned off, LazyRef labels the origin as unverified and concentrates on the pose. Origin classification is an estimate.
-- **Enhanced duplicate filtering** compares reviewed photos for similarity, including some resized, cropped, and watermarked copies. Close matches take priority over partial matches. Among comparable copies, it favors higher resolution. Larger candidates can be reviewed independently within the search budget.
-- **Require high-resolution photos** applies a minimum long edge of 1200 px and a minimum short edge of 800 px to full images, including cached images and screenshots. Smaller thumbnails are still used in the screening step. The filter uses native resolution.
-- **Wide search** screens thumbnails before detailed review. The default upper bounds are 200 candidates, 40 new detailed reviews, and six cycles. When the first source for a duplicate is unavailable, LazyRef can check another candidate’s own source. A confirmed AI-generated label ends that group’s source checks.
+## Find your first references
 
-The optional duplicate and resolution filters work locally. The existing budget applies to finding replacements, so a filtered search may take longer or return fewer images.
+1. Select **By description**. Try “A person squatting, full body, side view.”
+2. Set **Photo count** to **6**. Keep **More options** and **Source verification** on. Leave **Codex · API off** selected.
+3. Click **Find references** or press **Ctrl+Enter**. **Show search activity** displays progress and any limitations. Early matches may move or be replaced while more photos are reviewed.
+4. Open a photo to inspect it. Use **Open folder** for the files and **Galleries** to revisit saved work. On narrow windows **Open folder** is shortened to **Folder**.
 
-### Repeat, resume, and save
+The target is 6 close matches. **More options** can include up to 18 useful photos for that target, including partial matches. **Exact pose** shows up to 6 close matches. Either view can show fewer photos if only a few qualify.
 
-- **Repeat search** keeps the description, reference image, and confirmed custom criteria, uses the current model, reasoning, and image filters, and starts a new result folder. It does a fresh search with result reuse disabled.
-- **Retry analysis** lets you resume from saved candidates. The app reuses assessments when the search conditions, model, reasoning, source evidence, and image files match the saved records.
-- **Retry saving** exports an already completed assessment locally. If a session or export write fails, follow the status in the app. Assessments can be recovered from the recovery journal. If both writes fail, keep LazyRef open and retry the write to preserve assessments still in memory.
+| To search using | What to do |
+| --- | --- |
+| A description | Include the posture, camera angle and details that matter. Try one clear request at a time. |
+| Your own image or crop | Choose **By image** and **From computer** or **From library**, or drop a photo into the window. An optional description can focus on a detail such as hand placement. |
+| An AI guide | Choose **By AI reference**, describe the pose and click **Generate AI variants**. Under a useful sample, click **Find photos with this pose**. **Open AI guides** reopens saved samples. |
 
-A direct image download starts with a 45-second budget and can extend to 70 seconds when transfer progress meets the extension criteria. Optional screenshots have a 20-second limit and share a 100-second limit with the direct attempt. Cancellation stops the relevant background process tree. The long-wait control appears after 240 seconds for an individual Codex call. Search and analysis calls have a 500-second timeout, and generation calls have a 600-second timeout.
+## Choose what matters
 
-## Data, network, and usage
+- Under **What must match**, **All details** treats the entire description as required. **Pose and angle** allows clothing and surroundings to vary. **Custom priorities** lets you edit up to ten criteria and mark each as required, preferred or ignored. Confirm at least one required criterion.
+- **More options** shows up to three times the target, normally capped at 20. A target above 20 is preserved. If the view switch appears above finished results, changing views uses the reviewed photos locally. Extra selected images may be saved in a subfolder.
+- **Source verification** checks source evidence and the image. A model can be wrong. Check the original page and license before using a photo. When verification is off, results may include illustrations or generated images. Optional museum artworks are labeled separately.
+- The **model button** above the gallery controls the search model and reasoning effort. The AI guide model has its own setting. **Compare → Show pose** displays available local pose estimates. Cropping and occlusion can make the estimate incomplete.
+- **Settings → General → High resolution** requires at least 1,200 pixels on the long side and 800 on the short side. **Enhanced duplicate filtering** in **Advanced settings** also checks similar images locally. Both filters can reduce the result count.
+- **Settings → General → Advanced settings → Search timing** offers **Search while screening**, **Sequential** and **Classic selection**. The first is the default. Sequential runs one Codex call at a time. The candidate, review and round limits are upper bounds. A search can finish early.
 
-The installed app stores its data in `%LOCALAPPDATA%\LazyRef`. Source checkouts use their project folder. Install and uninstall manage the program files, while your library and settings live in the data directory. Select a different location for new search results in Settings.
+## Continue or recover work
+
+| Action | What happens |
+| --- | --- |
+| **New photos only** | On by default. Remembers previously delivered photos for the same description and guide in the selected results folder, even after restarting. Turn it off to allow repeats. The cache and this history are independent. |
+| **Find more** | Creates another selection, excluding photos from the current series. The series ends when you start a different search or restart the app. |
+| **Repeat search** | Runs the previous description, reference and confirmed priorities again using the current model, selection mode and filters. It can use more of your allowance. |
+| **More reviewed** | When available, opens additional eligible photos from the existing review. Save individual alternatives without a new search. |
+| **Stop search** | Requests a stop. Wait for the app to finish saving what it can before closing it. |
+| **Pending reviews** | Reopens unfinished work in the selected save folder. In a narrow window the button is **Unfinished**. **Resume review** can call the model again. **Retry save** uses completed assessments locally. |
+
+## Files and privacy
+
+For a source installation the data folder is the extracted program folder. For the installed edition it is `%LOCALAPPDATA%\LazyRefHybrid`. **Settings → General → Save folder** changes where new search results go.
 
 | Location | Contents |
 | --- | --- |
-| `.lazyref/settings.json` | App preferences and known result folders |
-| `.lazyref/library.sqlite3` | Favorites and collections |
-| `.lazyref/startup.log` | Startup and uncaught application errors |
-| `references/` or the selected results folder | Search photos, manifests, usage logs, recoverable sessions, and the local search cache |
-| `generated_references/` | AI-generated pose guides and their records |
+| `references\LazyRef_…` or your selected folder | Photos, a `partial` subfolder when needed, `sources.csv` with credits and links, `manifest.json` with the request and assessment, and sometimes `usage.json` or `access_links.csv` |
+| `generated_references` | Generated guides and generation details |
+| `.lazyref` | Settings, known folders, favorites, collections, local diagnostics and preferences |
+| `_sessions` and `_photo_history` inside the results folder | Review copies for recovery and fingerprints of previously delivered photos |
 
-LazyRef can reuse compatible cached search results. Source cache entries expire after one day and other entries after seven days. Cleanup runs at most daily when no active search process is using that cache. Image and thumbnail copies are retained while a current entry refers to them.
+**Galleries** lets you filter, favorite, collect, crop and reopen images. An import copies the original bytes, which can include metadata. Use a single-frame JPEG, PNG or WebP of up to 20 MB and 40 megapixels, at least 32 pixels on each side.
 
-Descriptions, selected images, and photos being assessed are sent to Codex for processing. The app downloads photos from public URLs. Local logs can contain descriptions, URLs, file paths, and model responses. Searches, analyses, and generations use your Codex allowance. Gallery browsing, imports, crops, and collection management run locally. Usage totals come from Codex responses and may be incomplete.
+**Sharing a request.** Your description, chosen guide and candidate images may be sent to a model for search or review. Web providers can receive search terms. The app also downloads public images and can use Microsoft Edge for a fallback screenshot. Use only material you can share with these services.
 
-For optional screenshots, LazyRef uses Microsoft Edge in a Windows AppContainer with a temporary profile. Its validated transport fetches approved public resources, and Windows restricts direct browser network access. LazyRef skips pages requiring sign-in or a CAPTCHA. Screenshot fallback requires source verification, the screenshot option, and a usable candidate page.
+**Optional services.** Photo catalogs, museum search and direct OpenAI API access start off. Configure only the sources you want in **Settings → Sources**. See [Sources and API keys](API_KEYS.md#english) for setup, what gets sent and how credentials are stored.
 
-## Run from source
+**Sharing a copy.** Keep `.env.local`, `.lazyref`, `.venv`, imported and generated images, search folders, logs and backups private. The manifest can include your prompt, local paths and source URLs. Share a clean source archive made before first use. Check what is in any screenshot before posting it.
 
-Install a compatible 64-bit Python and the Codex CLI. From the checkout, run `setup.bat` to create `.venv` and install the pinned packages. Open `Start LazyRef.vbs` to start the app. The source launcher and the installed shortcut use a windowed start and launch background workers with the app’s own interpreter.
+**Clear search history** in **Settings → General** applies to the displayed results folder. It can remove completed internal reviews, related logs and cached text. The dialog offers a separate choice to forget previously shown photos. Exported files, favorites and unfinished work remain. This action does not erase every local copy of your data.
+
+## Troubleshooting
+
+| Symptom | First thing to try |
+| --- | --- |
+| Setup cannot find Python or a compatible package | Open a new PowerShell window and check `python --version` or `py -3 --version`. Use 64-bit CPython 3.13 or 3.14. Run `setup.bat` again once the network is available. |
+| The app closes on startup | Run `.\run.bat` in PowerShell. Check `.lazyref\startup.log` if present. If the folder was moved, extract a fresh copy and run setup again. Keep your old data safe. |
+| Codex is missing or asks for sign-in | Check `codex --version` and `codex login`, then restart LazyRef. In **Settings → General → Advanced settings** you can select the installed `codex.exe`. |
+| Image search or generation is unavailable | Check that the selected model and sign-in have access to the requested tool. To skip generation, choose **By description** or **By image**. |
+| Too few results | Check **New photos only**, **Exact pose**, high resolution and required criteria. Try **More options** or relax one detail. |
+| HTTP 429 or an interrupted review | Give the service time to recover. Open **Pending reviews** before starting over. Some sources may be unavailable even if other results are ready. |
+
+## Development
+
+From a clean source checkout, run setup first. The offline suite uses synthetic data and blocks external calls.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -B -X utf8 tools/run_offline_tests.py
-.\.venv\Scripts\python.exe -B -X utf8 tools/run_download_process_tests.py
-.\.venv\Scripts\python.exe -B -X utf8 tools/run_native_browser_tests.py
+.\.venv\Scripts\python.exe -B tools\run_offline_tests.py
 ```
 
-The first test runner blocks real networking and child processes. The other two check native cancellation and the Windows Edge sandbox with synthetic inputs. The smoke and probe scripts are for live checks and can use Codex credits. See the [review guide](REVIEW_GUIDE.md) for test scope.
-
-### Build the Windows installer
-
-Use Inno Setup 7 and a Python environment with pip. Put the exact upstream Qt source archives listed below in one directory. The build verifies the bundled Python and Node.js archives, the Qt source archives, and the pinned Windows wheels. [Inno Setup downloads](https://jrsoftware.org/isdl.php)
-
-- [Qt Base 6.12.0](https://download.qt.io/archive/qt/6.12/6.12.0/submodules/qtbase-everywhere-src-6.12.0.tar.xz)
-- [Qt Image Formats 6.12.0](https://download.qt.io/archive/qt/6.12/6.12.0/submodules/qtimageformats-everywhere-src-6.12.0.tar.xz)
-- [Qt for Python 6.12.0](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.0-src/pyside-setup-everywhere-src-6.12.0.tar.xz)
+Run the optional Windows suites separately. Browser checks require Microsoft Edge.
 
 ```powershell
-.\.venv\Scripts\python.exe -B tools/build_windows_installer.py --iscc "C:\Tools\Inno Setup 7\ISCC.exe" --qt-source-dir "C:\Downloads\Qt sources"
+.\.venv\Scripts\python.exe -B tools\run_download_process_tests.py
+.\.venv\Scripts\python.exe -B tools\run_native_browser_tests.py
+.\.venv\Scripts\python.exe -B -m pytest -q tests\test_capture.py
 ```
 
-Release files are written to `dist/`. The Qt source archive accompanies the installer and the installed third-party notices describe the library licenses and how to replace the bundled Qt libraries. [Third-party notices](installer/THIRD_PARTY_NOTICES.txt)
+For the optional installer, see [Building for Windows](installer/BUILD.md). Model licenses and checksums are in [pose_data](lazyref/pose_data/README.md). See the [third-party notices](installer/THIRD_PARTY_NOTICES.txt).

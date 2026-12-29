@@ -5,10 +5,12 @@ from dataclasses import replace
 from uuid import uuid4
 
 from .codex import CodexClient
+from .exporter import selection_summary
 from .exporter import IncompleteExport, export_results
 from .i18n import translate
 from .models import Cancelled, SearchResult, check_cancel
 from .review_session import ReviewSession
+from .pose_review import check_saved_comparison, describe_comparison
 from .usage import UsageLedger
 from .result_cleanup import cleanup_result
 
@@ -41,24 +43,60 @@ class ReviewLock:
         self.handle.close()
 
 
+def _resume_request(session, codex_path, effort, expected_pending, choose_effort):
+    """Compare the two options under the review lock, before invalidating any ratings."""
+    saved = session.saved_analysis_request(codex_path=codex_path)
+    remaining = session.pending_for(saved)
+    expected = session.pending_count if expected_pending is None else expected_pending
+    alternate = None
+    if effort and effort != saved.reasoning_effort:
+        alternate = replace(saved, reasoning_effort=effort)
+        alternate.validate()
+    if remaining and (alternate or remaining > min(expected, session.pending_count)):
+        other_count = session.pending_for(alternate) if alternate else None
+        choice = choose_effort(saved, remaining, other_count)
+        if choice is None:
+            raise Cancelled()
+        if choice and alternate:
+            return alternate, other_count
+    return saved, remaining
+
+
 def retry_review(path, cancel, status=lambda text: None, progress=lambda value: None,
                  *, client=None, codex_path="", model=None, reasoning_effort=None, wait_changed=None,
-                 save_only=False, prepared=None):
+                 save_only=False, prepared=None, choose_effort=None, expected_pending=None):
     session = ReviewSession.load_metadata(path)
     with ReviewLock(session.path.parent / "review.lock"):
         # Перечитуємо стан після блокування — інше вікно могло щойно завершити пакет.
         session = ReviewSession.load(path)
+        # A change in the CLI defaults alone must not turn a plain retry of a
+        # completed export into a new paid assessment.
+        if (session.data.get("last_result") and not session.pending_count
+                and not session.export_pending and not session.needs_save
+                and model is None and reasoning_effort is None):
+            raise ValueError("Усі збережені кандидати вже оцінені. Повторний виклик Codex не потрібен.")
         # Metadata cannot tell whether the receipt journal holds all remaining
         # ratings. Resolve automatic UI intent only after verified recovery.
         if save_only is None:
             save_only = session.pending_count == 0 and session.export_pending
+        if choose_effort and session.pending_count == 0:
+            save_only = True
         # Saving an existing result must not inherit new model settings. Keep
         # this explicit intent through preflight, including concurrent changes
         # to the saved session; a failed check must never become a model call.
-        request = (session.saved_analysis_request(codex_path=codex_path) if save_only
-                   else session.request(codex_path=codex_path, model=model, reasoning_effort=reasoning_effort))
+        approved_count = None
+        if save_only:
+            request = session.saved_analysis_request(codex_path=codex_path)
+        elif choose_effort:
+            check_cancel(cancel)
+            request, approved_count = _resume_request(session, codex_path, reasoning_effort, expected_pending, choose_effort)
+            check_cancel(cancel)
+        else:
+            request = session.request(codex_path=codex_path, model=model, reasoning_effort=reasoning_effort)
         assets = session.assets(request=request)  # Перевірка файлів та умов перед хмарними витратами.
         pending = [a for a in assets if a.assessment is None]
+        if approved_count is not None and len(pending) > approved_count:
+            raise ValueError("Кількість фото для аналізу змінилася. Відкрий добірку повторно.")
         if save_only and pending:
             raise ValueError("Локальне збереження неможливе: є неоцінені фото або готові оцінки "
                              "не відповідають збереженим умовам. Новий аналіз не запускався.")
@@ -71,6 +109,11 @@ def retry_review(path, cancel, status=lambda text: None, progress=lambda value: 
         result = SearchResult(None, [], request.count, summary=session.data["plan"].get("summary", ""),
             search_profile=request.search_profile, retry_path=session.path, pending_review=len(pending), usage_path=journal)
         stats = deepcopy(session.data.get("statistics", {}))
+        check_saved_comparison(stats, request, session)
+        result.partial_search = stats.get("partial_search") is True
+        warnings = stats.get("warnings")
+        if result.partial_search and isinstance(warnings, list) and warnings and isinstance(warnings[0], str):
+            result.warnings.append(warnings[0])
         result.search_strategy = request.search_strategy
         result.verify_sources = request.verify_sources
         result.enhanced_dedup = request.enhanced_dedup
@@ -105,6 +148,8 @@ def retry_review(path, cancel, status=lambda text: None, progress=lambda value: 
             args = {}
             if not request.verify_sources:
                 args["verify_sources"] = False
+            if request.classic_assessment:
+                args["classic"] = True
             args.update(request.reference_args)
             if request.search_profile != "strict":
                 args["search_profile"] = request.search_profile
@@ -142,7 +187,7 @@ def retry_review(path, cancel, status=lambda text: None, progress=lambda value: 
         if ledger.write_error:
             result.warnings.append(ledger.write_error)
         completed = [a for a in assets if a.assessment is not None]
-        accepted = [a for a in completed if a.assessment.eligible_for(request)]
+        accepted = [a for a in completed if a.eligible_for(request)]
         result.examined = len(completed)
         result.duplicates = stats.get("duplicates", 0)
         result.rejected = len(completed) - len(accepted) + len(stats.get("precheck_rejections", []))
@@ -153,8 +198,8 @@ def retry_review(path, cancel, status=lambda text: None, progress=lambda value: 
             a = asset.assessment
             evaluations.append({"id": asset.candidate.id, "title": asset.candidate.title,
                 "source_url": asset.candidate.page_url, "media": a.media, "confidence": a.confidence,
-                "score": a.score, "reference_type": a.reference_type, "accepted": a.eligible_for(request),
-                "reason": a.reason, "close": a.is_close, "matches": a.matches, "misses": a.misses,
+                "score": a.score, "reference_type": a.reference_type, "accepted": asset.eligible_for(request),
+                "reason": a.reason, "close": asset.is_close, "matches": a.matches, "misses": a.misses,
                 "criterion_checks": a.criterion_checks, "round": rounds_by_id[asset.candidate.id]})
         stats.update(examined=result.examined, rejected=result.rejected, duplicates=result.duplicates,
             cancelled=result.cancelled, error=result.error, warnings=result.warnings, evaluations=evaluations,
@@ -171,6 +216,7 @@ def retry_review(path, cancel, status=lambda text: None, progress=lambda value: 
             session.finish(stats, result.usage)
             status(translate("Зберігаю добірку з попередніми та новими завершеними оцінками…"))
             result.folder, result.assets = export_results(request, accepted, session.data["plan"], stats)
+            describe_comparison(result, stats)
             result.usage_path = result.folder / "usage.json"
             session.finish(stats, result.usage, result.folder)
         except OSError as exc:
@@ -178,6 +224,7 @@ def retry_review(path, cancel, status=lambda text: None, progress=lambda value: 
             if isinstance(exc, IncompleteExport):
                 result.folder, result.assets = exc.folder, exc.assets
                 result.usage_path = result.folder / "usage.json"
+        selection_summary(request, result, stats)
         result.export_pending = session.export_pending
         result.duplicates = stats.get("duplicates", result.duplicates)
         result.rejected = stats.get("rejected", result.rejected)

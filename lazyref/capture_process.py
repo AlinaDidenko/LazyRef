@@ -140,6 +140,9 @@ class CaptureProcess:
                 reader.join(timeout=0.2)
 
     def close(self):
+        # A forced Edge shutdown can keep Windows profile files busy for more
+        # than a second. Avoid stacking separate profile and directory waits.
+        cleanup_by = time.monotonic() + 2.4
         process, tree = self.process, self.tree
         self.process = self.tree = None
         errors = []
@@ -192,7 +195,7 @@ class CaptureProcess:
                     raise ValueError("Некоректний тимчасовий каталог браузера.")
                 if any(root.glob("sandbox-*.json")):
                     from .browser_sandbox import cleanup_sandboxes
-                    cleanup_sandboxes(root)
+                    cleanup_sandboxes(root, cleanup_by=cleanup_by)
                 if root.exists():
                     shutil.rmtree(root)
                 self.temporary = None

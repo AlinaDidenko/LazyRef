@@ -68,6 +68,8 @@ def test_metadata_loading_and_session_list_do_not_recover_or_read_photos(
     assert sessions[0].pending_count == metadata.pending_count
     dialog = ui.PendingReviewsDialog(output)
     try:
+        assert dialog.worker.wait(3000)
+        qt_app.processEvents()
         assert dialog.items.count() == 1
         dialog.items.setCurrentRow(0)
         dialog.choose_current()
@@ -104,7 +106,7 @@ def test_receipt_only_session_recovers_off_gui_thread_without_reanalysis(
     monkeypatch.setattr(ui, "retry_review", observe_retry)
     window = ui.MainWindow()
     window.save_settings = lambda: None
-    window.output.setText(str(output))
+    window.settings["output_dir"] = str(output)
     window.reasoning.set_value("high")
     window.last_search_request = SearchRequest("A previous unrelated search", 2, tmp_path / "old")
     calls = worker_only_checks(monkeypatch)
@@ -121,6 +123,8 @@ def test_receipt_only_session_recovers_off_gui_thread_without_reanalysis(
     main_thread = get_ident()
     monkeypatch.setattr(review_session, "digest", slow_digest)
     dialog = ui.PendingReviewsDialog(output, window)
+    assert dialog.worker.wait(3000)
+    qt_app.processEvents()
     if entry == "file_picker":
         monkeypatch.setattr(ui.QFileDialog, "getOpenFileName", lambda *a, **k: (str(session.path), ""))
         dialog.choose_file(output)

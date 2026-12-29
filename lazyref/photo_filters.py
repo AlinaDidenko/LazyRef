@@ -98,16 +98,35 @@ class ResultSelection:
     takes precedence over a cropped partial match.
     """
 
-    def __init__(self, enabled=False):
+    def __init__(self, enabled=False, *, prepared=None):
         self.enabled = enabled
-        self._descriptors = {}
+        # A fresh selection pass keeps its own decisions and shares only the
+        # expensive immutable views. Paths belong to this review session.
+        self._descriptors = prepared._descriptors if prepared is not None else {}
         self.removed_ids = set()
 
     def _get(self, asset):
-        key = str(Path(asset.path).resolve())
-        if key not in self._descriptors:
-            self._descriptors[key] = _views(asset.path)
-        return self._descriptors[key]
+        path = Path(asset.path)
+        key = str(path.absolute())
+        info = path.stat()
+        stamp = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        cached = self._descriptors.get(key)
+        if cached is None or cached[0] != stamp:
+            cached = self._descriptors[key] = (stamp, _views(path))
+        return cached[1]
+
+    def fingerprints(self, asset):
+        """Compact framing fingerprints, without retaining any thumbnail pixels."""
+        views = self._get(asset)
+        # Compare differences in adjacent blocks as a second check on pHash.
+        # This is calculated only for enhanced duplicate checks with history.
+        pixels = np.stack([v.pixels for v in views])
+        blocks = pixels.reshape(len(views), 8, 8, 8, 8, 3).mean(axis=(2, 4))
+        light = blocks.mean(axis=3)
+        bits = np.packbits((light[:, :, 1:] > light[:, :, :-1]).reshape(len(views), -1), axis=1)
+        colors = np.rint(blocks.mean(axis=(1, 2))).astype(np.uint8).tolist()
+        return [(v.phash, int.from_bytes(b, "big"), round(v.ratio, 5), *c)
+                for v, b, c in zip(views, bits, colors)]
 
     def _same(self, a, b):
         left, right = self._get(a), self._get(b)
@@ -120,7 +139,7 @@ class ResultSelection:
     @staticmethod
     def _quality(asset):
         a = asset.assessment
-        return (a.is_close, a.coverage, min(asset.width, asset.height),
+        return (asset.is_close, a.coverage, min(asset.width, asset.height),
                 asset.width * asset.height, a.preference_coverage, a.score)
 
     def add(self, asset, selected):
@@ -142,10 +161,10 @@ class ResultSelection:
             self.removed_ids.add(asset.candidate.id)
 
 
-def filter_export(request, assets, stats):
+def filter_export(request, assets, stats, *, prepared=None):
     """Also enforce the switches during saved-session export/recovery; no new model calls."""
     selected = []
-    selector = ResultSelection(request.enhanced_dedup)
+    selector = ResultSelection(request.enhanced_dedup, prepared=prepared)
     old_ids = set(stats.get("enhanced_duplicate_ids", []))
     low_ids = set(stats.get("low_resolution_ids", []))
     old_low = len(low_ids)

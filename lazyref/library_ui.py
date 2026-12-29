@@ -278,7 +278,7 @@ class LibraryCard(QFrame):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 12, 12, 12)
         row = QHBoxLayout()
-        badge = "ШІ-зображення" if item.kind == "generated" else "Референс"
+        badge = item.museum_label or ("ШІ-зображення" if item.kind == "generated" else "Референс")
         row.addWidget(plain_label(tr(badge) + (tr(" · фрагмент") if item.cropped else ""), "badge"))
         row.addStretch()
         row.addWidget(tr.label("Архів" if item.archived else "Поточні", "muted"))
@@ -292,7 +292,9 @@ class LibraryCard(QFrame):
             picture.setText(tr("Мініатюра недоступна"))
         picture.setToolTip(tr("Права кнопка: обрати для пошуку, добірки, обрізати, знайти файл або видалити"))
         layout.addWidget(picture)
-        title = DescriptionLabel(item.description or item.path.name)
+        title = DescriptionLabel(item.museum_details or item.description or item.path.name)
+        if item.museum_details and item.description:
+            title.setToolTip(item.museum_details + "\n" + item.description)
         layout.addWidget(title)
         names = organizer.state.names(item)
         self.collection_names = plain_label(tr("Добірки: {names}", names=", ".join(names)) if names else "", "muted")
@@ -462,7 +464,7 @@ class LibraryDialog(QDialog):
         layout.addWidget(tr.label("Збережені добірки й ШІ-зразки з поточних папок та архівів.", "muted"))
         filters = QHBoxLayout()
         self.search = QLineEdit()
-        self.search.setPlaceholderText(tr("Знайти за описом, моделлю або назвою файла…"))
+        self.search.setPlaceholderText(tr("Пошук за описом, моделлю, файлом, музеєм або автором…"))
         self.search.setAccessibleName(tr("Пошук у галереях"))
         self.scope = QComboBox()
         for title, value in [("Усі папки", "all"), ("Поточні", "current"), ("Архів", "archive")]:

@@ -33,7 +33,7 @@ def window(qt_app, tmp_path, monkeypatch):
     monkeypatch.setattr(ui, "ROOT", tmp_path)
     monkeypatch.setattr(ui, "SETTINGS", tmp_path / "settings.json")
     win = ui.MainWindow()
-    win.output.setText(str(tmp_path / "references"))
+    win.settings["output_dir"] = str(tmp_path / "references")
     yield win
     if win.worker and win.worker.isRunning():
         win.worker.cancel.set()
@@ -159,7 +159,11 @@ def test_result_info_auto_collapses_and_reveals_stats_and_guide_without_hiding_m
     qt_app.processEvents()
     assert window.info_button.isVisible() and not window.info_button.isChecked()
     assert not window.info_content.isVisible() and not window.guide_banner.isVisible()
-    assert window.scroll.isVisible() and window.search_model.isVisible() and window.repeat_search_button.isVisible()
+    assert window.scroll.isVisible() and window.model_button.isVisible() and window.repeat_search_button.isVisible()
+    window.model_button.click()
+    assert window.search_model.isVisible() and window.reasoning.isVisible()
+    window.model_button.click()
+    qt_app.processEvents()
     collapsed_height = window.scroll.height()
     window.info_button.click()
     qt_app.processEvents()

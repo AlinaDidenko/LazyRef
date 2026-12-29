@@ -147,11 +147,13 @@ def _edge_executable():
     raise RuntimeError("Для ізольованого запасного скріншота потрібен Microsoft Edge.")
 
 
-def _remove_sandbox_directory(path):
+def _remove_sandbox_directory(path, *, cleanup_by=None):
     # A killed browser's cache can briefly reject deletion even after its Job
     # becomes empty. Retry native access/sharing errors for at most two seconds;
     # keep permissions unchanged and retain the journal if recovery still fails.
     deadline = time.monotonic() + 2.0
+    if cleanup_by is not None:
+        deadline = min(deadline, cleanup_by)
     while True:
         try:
             shutil.rmtree(path)
@@ -163,7 +165,7 @@ def _remove_sandbox_directory(path):
             time.sleep(min(.05, remaining))
 
 
-def cleanup_sandboxes(root, *, journal=None):
+def cleanup_sandboxes(root, *, journal=None, cleanup_by=None):
     """Parent recovery after its owned worker tree has completely stopped."""
     root = Path(root).resolve()
     windows = None
@@ -184,11 +186,22 @@ def cleanup_sandboxes(root, *, journal=None):
         if path.parent != root:
             raise ValueError("Тимчасовий браузерний каталог виходить за межі свого запуску.")
         windows = windows or _Windows()
-        result = windows.profiles.DeleteAppContainerProfile(name)
+        # Windows can keep Edge profile files open briefly after forced shutdown.
+        # The parent shares one deadline across the process, profile and cache.
+        # An ordinary profile close retains its original one-second retry bound.
+        deadline = time.monotonic() + 1.0 if cleanup_by is None else cleanup_by
+        delay = .05
+        while True:
+            result = windows.profiles.DeleteAppContainerProfile(name)
+            remaining = deadline - time.monotonic()
+            if (result & 0xffffffff) != 0x80070020 or remaining <= 0:
+                break
+            time.sleep(min(delay, remaining))
+            delay = min(.2, delay * 2)
         if result not in (0, -2147024894):  # A profile may not have been created.
             windows.status(result)
         if path.exists():
-            _remove_sandbox_directory(path)
+            _remove_sandbox_directory(path, cleanup_by=cleanup_by)
         journal.unlink(missing_ok=True)
 
 

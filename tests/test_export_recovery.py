@@ -76,12 +76,18 @@ def test_repeated_export_error_retains_marker_without_reanalysing(tmp_path, monk
     assert ReviewSession.load(session.path).export_pending
 
 
-def test_successfully_exported_complete_session_still_refuses_reanalysis(tmp_path, monkeypatch):
+@pytest.mark.parametrize("change_config", [False, True])
+def test_successfully_exported_complete_session_still_refuses_reanalysis(tmp_path, monkeypatch, change_config):
+    config = tmp_path / "codex" / "config.toml"
+    monkeypatch.setenv("CODEX_HOME", str(config.parent))
     session = saved_session(tmp_path)
     client = LocalClient()
     result = retry_review(session.path, Event(), client=client)
     assert not result.error and result.export_pending is False
     assert ReviewSession.load(session.path).export_pending is False
+    if change_config:
+        config.parent.mkdir()
+        config.write_text('model = "another-model"', encoding="utf-8")
     monkeypatch.setattr("lazyref.retry_analysis.CodexClient", forbid_client)
     with pytest.raises(ValueError, match="вже оцінені"):
         retry_review(session.path, Event())

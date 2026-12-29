@@ -1,12 +1,12 @@
 LazyRef Windows installer
 
-LazyRef uses Qt 6.12.0 (Qt Base and Qt Image Formats) and Qt for Python
+LazyRef uses Qt 6.12.0 (Qt Base, Qt SVG and Qt Image Formats) and Qt for Python
 6.12.0 (PySide6 and Shiboken). Copyright belongs to The Qt Company and
 the respective contributors. These libraries are used under the GNU
 Lesser General Public License, version 3 (LGPLv3). The full LGPLv3 and
 GPLv3 texts are in the Qt license files installed with the application.
-The Qt source archive in the same GitHub release contains the upstream
-source and build files for these libraries.
+When distributing an installer, include the matching Qt source archive
+produced by the build script alongside the installer.
 
 https://doc.qt.io/qtforpython-6/
 
@@ -21,5 +21,22 @@ modifications.
 
 The Python license is in runtime\LICENSE.txt. Python packages retain
 their notices under runtime\Lib\site-packages, including in their
-.dist-info directories. The Playwright driver directory includes its
-notices and the license for the bundled Node.js 24.22.3 runtime.
+.dist-info directories. Playwright also provides notices for its
+bundled driver and Node.js runtime in its driver directory.
+
+Local pose comparison
+
+The unmodified NanoDet, MediaPipe Person Detection and Pose Estimation models
+come from OpenCV Zoo. Apache License 2.0 is in lazyref/pose_data/LICENSE.
+https://github.com/opencv/opencv_zoo/tree/main/models/person_detection_mediapipe
+https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_nanodet
+https://github.com/opencv/opencv_zoo/tree/main/models/pose_estimation_mediapipe
+
+RTMPose-s body7, OpenMMLab MMPose project. The upstream ONNX model is
+unchanged. See lazyref/pose_data/LICENSE-MMPose for the MMPose license
+and lazyref/pose_data/README.md for the model download and checksums.
+https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose
+
+ONNX Runtime (MIT), FlatBuffers (Apache 2.0), Protocol Buffers (BSD-3-Clause)
+and packaging (Apache 2.0 or BSD-2-Clause) are distributed with their
+respective license files in the installed Python environment.

@@ -15,13 +15,17 @@ from .models import Asset, Assessment, Candidate, SearchRequest
 from .priorities import PROFILES
 from .validation import validated_candidate, validated_assessment, validated_criteria
 from .urls import remote_url
+from .usage import USAGE_SOURCES
 from .review_identity import context_key, row_key
 from . import review_recovery
 
 
 REQUEST_FIELDS = ("description", "count", "provider", "candidate_limit", "screenshots", "model",
                   "artistic_nudity", "search_rounds", "search_profile")
-OPTIONAL_REQUEST_FIELDS = ("search_strategy", "discovery_limit", "detail_limit", "reuse_cache", "verify_sources", "reasoning_effort", "reference_mode", "custom_criteria", "enhanced_dedup", "high_quality_only")
+OPTIONAL_REQUEST_FIELDS = ("search_strategy", "discovery_limit", "detail_limit", "reuse_cache", "verify_sources",
+                           "reasoning_effort", "reference_mode", "custom_criteria", "enhanced_dedup", "high_quality_only",
+                           "public_photo_search", "pexafy_mode", "museum_photos", "museum_art", "search_schedule",
+                           "selection_mode", "only_new")
 
 
 def digest(path):
@@ -332,7 +336,7 @@ class ReviewSession:
                 continue
             try:
                 u = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(u, dict) and u.get("source") == "codex_exec_jsonl" and isinstance(u.get("calls"), list):
+                if isinstance(u, dict) and u.get("source") in USAGE_SOURCES and isinstance(u.get("calls"), list):
                     history[u["run_id"]] = {k: u[k] for k in ("run_id", "kind", "created_at", "summary", "calls")}
             except (ValueError, KeyError, TypeError, OSError):
                 continue
@@ -355,9 +359,11 @@ class ReviewSession:
                 "export_pending": self.export_pending}
 
 
-def list_pending(output_dir):
+def list_pending(output_dir, cancel=None):
     sessions = []
     for path in (Path(output_dir) / "_sessions").glob("*/review.json"):
+        if cancel is not None and cancel.is_set():
+            return []
         try:
             session = ReviewSession.load_metadata(path)
             if session.pending_count or session.export_pending:

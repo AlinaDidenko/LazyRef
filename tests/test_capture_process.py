@@ -346,7 +346,8 @@ def test_sandbox_journal_is_cleaned_only_after_tree_stops(harness, monkeypatch):
     root = harness.controller.temporary
     (root / "sandbox-fixture.json").write_text("{}", encoding="utf-8")
 
-    def sandbox_cleanup(actual_root):
+    def sandbox_cleanup(actual_root, *, cleanup_by):
+        assert 0 < cleanup_by - time.monotonic() <= 2.4
         assert actual_root == root
         assert harness.trees[0].closed_cleanly and not harness.processes[0].alive
         harness.events.append("sandbox_cleanup")
@@ -365,7 +366,7 @@ def test_sandbox_cleanup_failure_retains_journal_for_later_cleanup(harness, monk
     journal = root / "sandbox-fixture.json"
     journal.write_text("{}", encoding="utf-8")
 
-    def fail(actual_root):
+    def fail(actual_root, *, cleanup_by):
         raise OSError("synthetic profile cleanup failure")
 
     fake = SimpleNamespace(cleanup_sandboxes=fail)
@@ -374,7 +375,7 @@ def test_sandbox_cleanup_failure_retains_journal_for_later_cleanup(harness, monk
         harness.controller.close()
 
     assert journal.is_file() and harness.controller.temporary == root
-    fake.cleanup_sandboxes = lambda actual_root: None
+    fake.cleanup_sandboxes = lambda actual_root, *, cleanup_by: None
     harness.controller.close()
     assert not root.exists()
 

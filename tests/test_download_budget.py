@@ -37,6 +37,19 @@ def test_direct_deadline_includes_time_before_headers():
         budget.check_direct()
 
 
+def test_short_catalogue_deadline_cannot_extend_even_with_useful_progress():
+    clock = Clock()
+    budget = DownloadBudget(clock, max_seconds=8)
+    budget.observe(0, 256 * 1024, "catalogue")
+    clock.now = 7
+    budget.observe(128 * 1024, 256 * 1024, "catalogue")
+    assert budget.check_direct() == budget.check_total() == 1
+    clock.now = 8
+    with pytest.raises(TimeoutError):
+        budget.check_direct()
+    assert not budget.extended
+
+
 def test_useful_progress_grants_one_extension_to_absolute_seventy_seconds():
     clock = Clock()
     budget = DownloadBudget(clock)

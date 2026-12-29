@@ -13,11 +13,12 @@ from PIL import Image
 from lazyref.images import DuplicateIndex
 from lazyref.models import Asset, Candidate, SearchRequest
 from lazyref.search_cache import SearchCache, assessment_key, key_for, task_key
-from lazyref.wide_agent import SCREEN_SCHEMA, SOURCE_SCHEMA
+from lazyref.wide_agent import DISCOVER_SCHEMA, SCREEN_SCHEMA, SOURCE_SCHEMA
 from lazyref.wide_search import WideSearchPipeline
 from test_core import picture
 from test_dedup_resolution import write_asset
 from test_search_quality import PLAN, rating
+from test_wide_search import candidate_row, request as wide_request, run as run_wide
 
 
 class SourceClient:
@@ -61,6 +62,69 @@ class SourceClient:
 def source_evidence(name, checked=True):
     return {"source_kind": "photo_credit" if checked else "unknown", "source_checked": checked,
             "source_notes": f"Evidence from {name}", "creator": f"Creator {name}" if checked else ""}
+
+
+class SharedImageClient(SourceClient):
+    """Run real discovery with one image URL advertised by multiple pages."""
+
+    def __init__(self, rounds, **kwargs):
+        super().__init__(**kwargs)
+        self.rounds = iter(rounds)
+
+    def request(self, prompt, schema, cancel, **kwargs):
+        if schema is not DISCOVER_SCHEMA:
+            return super().request(prompt, schema, cancel, **kwargs)
+        kwargs["trace"].append({"action": "search"})
+        return {"image_search_available": True, "queries": ["test"], "strategy": "", "limitation": "",
+                "blocked_sources": [], "candidates": [
+                    {**candidate_row(0), "page_url": f"https://{name}.example.org/photo"} for name in next(self.rounds)]}
+
+
+@pytest.mark.parametrize("rounds", [[["first", "second", "second"]], [["first"], ["second"]]])
+def test_same_image_url_retains_another_page_without_another_download(tmp_path, rounds):
+    client = SharedImageClient(rounds, blocked=("first",))
+    req = wide_request(tmp_path, search_rounds=len(rounds))
+    result = run_wide(req, client)
+    assert not result.error and result.discovered == result.screened == result.examined == 1
+    assert client.source_batches == [["first"], ["second"]] and len(client.screened) == 1
+    assert len(client.assessed) == len(result.assets) == 1
+    candidate = result.assets[0].candidate
+    assert candidate.page_url == "https://second.example.org/photo" and candidate.source == "second.example.org"
+    assert candidate.creator == "Creator second" and candidate.source_notes == "Evidence from second"
+    stats = json.loads((result.folder / "manifest.json").read_text(encoding="utf-8"))["statistics"]
+    assert stats["download_attempts"] == 1 and stats["metrics"]["source_checks"] == 2
+    cache = SearchCache(tmp_path / "_search_cache")
+    try:
+        rows = cache.get("task", task_key(req))["candidates"]
+        assert len(rows) == 1 and rows[0]["alternate_pages"] == ["https://first.example.org/photo"]
+    finally:
+        cache.close()
+
+
+@pytest.mark.parametrize("generated", [True, False])
+def test_same_image_url_no_second_page_for_valid_or_generated_first_source(tmp_path, generated):
+    client = SharedImageClient([["first", "second"]], generated=("first",) if generated else ())
+    result = run_wide(wide_request(tmp_path, search_rounds=1), client)
+    assert not result.error and result.discovered == result.screened == 1
+    assert client.source_batches == [["first"]]
+    assert result.examined == len(result.assets) == (0 if generated else 1)
+
+
+def test_cached_alternate_page_is_available_when_first_becomes_blocked(tmp_path):
+    req = wide_request(tmp_path, search_rounds=1)
+    first = SharedImageClient([["first", "second"]])
+    assert len(run_wide(req, first).assets) == 1
+    cache = SearchCache(tmp_path / "_search_cache")
+    try:
+        cache.db.execute("UPDATE entries SET updated=0 WHERE kind='source'")
+        cache.db.commit()
+    finally:
+        cache.close()
+    second = SharedImageClient([[]], blocked=("first",))
+    result = run_wide(req, second)
+    assert not result.error and second.source_batches == [["first"], ["second"]]
+    assert result.discovered == result.examined == 1 and result.reused_assessments == 0
+    assert result.assets[0].candidate.creator == "Creator second"
 
 
 def run_sources(tmp_path, monkeypatch, *, names=("first", "second"), blocked=("first",),

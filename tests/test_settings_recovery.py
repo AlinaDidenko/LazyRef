@@ -37,6 +37,7 @@ def preferences(tmp_path, monkeypatch):
     {"language": "pl", "hide_startup_guide": "true"},
     {"generation_count": 2**80, "discovery_limit": -10, "detail_limit": 121},
     {"reasoning_effort": []}, {"output_dir": "\x00bad"},
+    {"reasoning_by_model": []}, {"reasoning_by_model": {"gpt-6.2-sol": ["low"]}},
     {"library_roots": [{"path": "bad"}, "valid-folder", None]},
     ["not a settings object"], None,
 ])
@@ -126,6 +127,13 @@ def test_unreadable_existing_settings_are_never_overwritten(qt_app, preferences,
         shiboken6.delete(window)
 
 
+def test_retired_search_option_is_dropped_without_resetting_preferences(tmp_path):
+    settings = {"search_strategy": "wide", "discovery_limit": 150, "future_setting": "keep"}
+    normalized, invalid = normalize_settings({**settings, "adaptive_search": True}, tmp_path)
+    assert not invalid
+    assert normalized == settings
+
+
 def test_valid_custom_preferences_and_unknown_keys_survive_dialog_and_save(qt_app, preferences):
     values = {"search_revision": 2, "candidate_limit": 37, "search_rounds": 3,
               "discovery_limit": 21, "detail_limit": 17, "generation_count": 8,
@@ -141,11 +149,25 @@ def test_valid_custom_preferences_and_unknown_keys_survive_dialog_and_save(qt_ap
     try:
         window.apply_settings(dialog.values())
         stored = json.loads(preferences.read_bytes())
-        assert all(stored[key] == value for key, value in values.items())
+        expected = {**values, "search_strategy": "wide"}
+        assert all(stored[key] == value for key, value in expected.items())
         assert not window.loaded_settings.warning
         assert not list(preferences.parent.glob("settings.invalid-*.json"))
     finally:
         shiboken6.delete(dialog)
+        window.close()
+        shiboken6.delete(window)
+
+
+def test_missing_active_level_uses_valid_model_preference(qt_app, preferences):
+    preferences.write_text(json.dumps({"model": "gpt-6.2-sol", "reasoning_by_model": {
+        "gpt-6.2-sol": "low", "gpt-6.3-astra": "unknown"}}), encoding="utf-8")
+    window = ui.MainWindow()
+    try:
+        assert window.current_search_request().reasoning_effort == "low"
+        window.search_model.set_value("gpt-6.3-astra")
+        assert window.current_search_request().reasoning_effort == "medium"
+    finally:
         window.close()
         shiboken6.delete(window)
 

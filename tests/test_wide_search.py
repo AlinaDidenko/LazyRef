@@ -118,6 +118,27 @@ def test_broad_pool_then_sources_only_for_shortlist_and_detailed_groups_of_three
     stats = manifest(result)["statistics"]
     assert stats["metrics"]["newly_examined"] == 8
     assert stats["stop_reason"] == "detail_limit" and len(stats["screening"]) == 200
+    batches = [data["attachments"] for kind, data in client.calls if kind == "screen"]
+    assert [len(batch) for batch in batches] == [12] * 16 + [8]
+    assert [row["id"] for batch in batches for row in batch] == [row["id"] for row in stats["candidates"]]
+    assert [r["screened"] for r in stats["rounds"]] == [40] * 5
+    assert not result.partial_search and not stats["partial_search"]
+
+
+def test_empty_rounds_keep_search_constraints_and_stop_after_two_attempts(tmp_path):
+    client = Agent(batch_size=0)
+    result = run(request(tmp_path, reuse_cache=False), client)
+    assert not result.error and not result.partial_search and result.discovered == 0
+    assert [kind for kind, _ in client.calls] == ["discover", "discover"]
+    first, second = [data for _, data in client.calls]
+    # Change how we look after an empty round, preserving every input constraint.
+    assert "low_yield" not in first and "angle_if_applicable" not in first
+    angle = second["angle_if_applicable"]
+    assert all(language in angle for language in ("English", "French", "Spanish"))
+    assert second == {
+        **first, "recent_queries": ["query 1"], "last_new": 0, "last_discarded": 0,
+        "low_yield": True, "angle_if_applicable": angle,
+    }
 
 
 def test_exact_repeat_reuses_plan_source_files_and_ratings_without_cloud_calls(tmp_path):
@@ -209,6 +230,69 @@ def test_incomplete_screen_does_not_silently_drop_candidates(tmp_path):
     cache = SearchCache(tmp_path / "_search_cache")
     assert len(cache.get("task", task_key(request(tmp_path)))["candidates"]) == 20
     cache.close()
+
+
+@pytest.mark.parametrize("failure", ["missing_event", "timeout", "malformed"])
+def test_invalid_later_discovery_uses_only_valid_earlier_round_including_tail(tmp_path, failure):
+    class LateError(Agent):
+        def request(self, prompt, schema, cancel, **kwargs):
+            data = super().request(prompt, schema, cancel, **kwargs)
+            if schema is DISCOVER_SCHEMA and self.searches == 2:
+                if failure == "timeout":
+                    raise TimeoutError("late timeout")
+                if failure == "malformed":
+                    data["queries"] = []
+                else:
+                    kwargs["trace"].clear()
+            return data
+
+    client = LateError(batch_size=13)
+    result = run(request(tmp_path), client)
+    assert result.partial_search and not result.error and not result.cancelled
+    assert "Пошук неповний" in result.warnings[0]
+    assert client.searches == 2 and result.discovered == result.screened == 13
+    assert [len(d["attachments"]) for kind, d in client.calls if kind == "screen"] == [12, 1]
+    assert result.examined == 8 and len(result.assets) == 2
+    stats = manifest(result)["statistics"]
+    assert stats["partial_search"] and stats["retrieval"][-1]["status"] == "error"
+    assert [row["title"] for row in stats["candidates"]] == [f"Photo {i}" for i in range(13)]
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_invalid_later_screen_never_assesses_an_unverified_batch(tmp_path, timeout):
+    class LateScreenError(Agent):
+        def request(self, prompt, schema, cancel, **kwargs):
+            data = super().request(prompt, schema, cancel, **kwargs)
+            if schema is SCREEN_SCHEMA and len(data["images"]) == 8:
+                if timeout:
+                    raise TimeoutError("screen timeout")
+                data["images"][1]["id"] = data["images"][0]["id"]
+            return data
+
+    result = run(replace(request(tmp_path), detail_limit=20, count=20), LateScreenError())
+    assert result.partial_search and not result.error
+    assert result.discovered == 20 and result.screened == result.examined == 12
+    stats = manifest(result)["statistics"]
+    assert {row["id"] for row in stats["evaluations"]} == {row["id"] for row in stats["screening"]}
+
+
+@pytest.mark.parametrize("cancelled", [True, False])
+def test_no_further_model_calls_on_cancel_or_operational_failure(tmp_path, cancelled):
+    class Interrupted(Agent):
+        def request(self, prompt, schema, cancel, **kwargs):
+            data = super().request(prompt, schema, cancel, **kwargs)
+            if schema is DISCOVER_SCHEMA and self.searches == 2:
+                if cancelled:
+                    cancel.set()
+                    raise TimeoutError("cancelled call")
+                raise RuntimeError("Account limit reached")
+            return data
+
+    client = Interrupted(batch_size=13)
+    result = run(request(tmp_path), client)
+    assert result.cancelled is cancelled and bool(result.error) is not cancelled
+    assert not result.partial_search and not result.examined and not result.assets
+    assert [kind for kind, _ in client.calls] == ["discover", "screen", "discover"]
 
 
 def test_uncertain_thumbnails_get_detailed_slots(tmp_path):
